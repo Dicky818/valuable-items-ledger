@@ -28,6 +28,8 @@ export const users = mysqlTable("users", {
   email: varchar("email", { length: 320 }),
   loginMethod: varchar("loginMethod", { length: 64 }),
   role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
+  preferredCurrency: varchar("preferredCurrency", { length: 3 }).notNull().default("TWD"),
+  warrantyReminderDays: int("warrantyReminderDays").notNull().default(30),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
@@ -70,6 +72,7 @@ export const items = mysqlTable(
     purchaseAmount: decimal("purchaseAmount", { precision: 12, scale: 2 }).notNull(),
     currency: varchar("currency", { length: 3 }).notNull().default("TWD"),
     purchaseDate: date("purchaseDate").notNull(),
+    warrantyExpiryDate: date("warrantyExpiryDate"),
     status: mysqlEnum("status", itemStatusValues).notNull().default("owned"),
     note: text("note"),
     imageKey: text("imageKey"),
@@ -86,7 +89,25 @@ export const items = mysqlTable(
   ],
 );
 
+export const exchangeRates = mysqlTable(
+  "exchange_rates",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    baseCurrency: varchar("baseCurrency", { length: 3 }).notNull(),
+    quoteCurrency: varchar("quoteCurrency", { length: 3 }).notNull(),
+    rate: decimal("rate", { precision: 18, scale: 8 }).notNull(),
+    rateDate: date("rateDate").notNull(),
+    provider: varchar("provider", { length: 64 }).notNull().default("Frankfurter"),
+    fetchedAt: timestamp("fetchedAt").defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex("exchange_rate_pair_date_unique").on(table.baseCurrency, table.quoteCurrency, table.rateDate),
+    index("exchange_rate_pair_fetched_idx").on(table.baseCurrency, table.quoteCurrency, table.fetchedAt),
+  ],
+);
+
 export type Category = typeof categories.$inferSelect;
 export type InsertCategory = typeof categories.$inferInsert;
 export type Item = typeof items.$inferSelect;
 export type InsertItem = typeof items.$inferInsert;
+export type ExchangeRate = typeof exchangeRates.$inferSelect;

@@ -9,12 +9,16 @@ import {
   getAssetStatsForUser,
   getCategoriesForUser,
   getItemForUser,
+  getLedgerPreferencesForUser,
+  getWarrantyItemsForUser,
   listItemsForUser,
   restoreItemsForUser,
   softDeleteItemsForUser,
   updateCategoryForUser,
+  updateLedgerPreferencesForUser,
   updateItemForUser,
 } from "../db";
+import { buildConvertedAssetSummary } from "../finance";
 import { type InsertItem, itemStatusValues } from "../../drizzle/schema";
 import { storageGetSignedUrl, storagePut } from "../storage";
 import { protectedProcedure, router } from "../_core/trpc";
@@ -32,7 +36,12 @@ const itemValuesSchema = z.object({
   purchaseDate: purchaseDateSchema,
   categoryId: itemIdSchema,
   status: statusSchema.default("owned"),
+  warrantyExpiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式").nullable().optional(),
   note: z.string().trim().max(4000, "備註最多 4,000 字").nullish(),
+}).superRefine((values, ctx) => {
+  if (values.warrantyExpiryDate && values.warrantyExpiryDate < values.purchaseDate) {
+    ctx.addIssue({ code: "custom", path: ["warrantyExpiryDate"], message: "保固到期日不可早於購買日期。" });
+  }
 });
 const imageSchema = z
   .object({
@@ -50,6 +59,8 @@ const filtersSchema = z.object({
   maxAmount: z.coerce.number().positive().optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  warrantyStatus: z.enum(["overdue", "upcoming", "covered", "none"]).optional(),
+  warrantyWindowDays: z.number().int().min(1).max(365).optional(),
   includeDeleted: z.boolean().optional(),
   sortBy: z.enum(["purchaseDate", "purchaseAmount", "createdAt"]).optional(),
   sortDirection: z.enum(["asc", "desc"]).optional(),
@@ -81,6 +92,16 @@ async function uploadImage(
 }
 
 export const ledgerRouter = router({
+  preferences: router({
+    get: protectedProcedure.query(({ ctx }) => getLedgerPreferencesForUser(ctx.user.id)),
+    update: protectedProcedure
+      .input(z.object({ preferredCurrency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional(), warrantyReminderDays: z.number().int().min(1).max(365).optional() }))
+      .mutation(async ({ ctx, input }) => {
+        if (!input.preferredCurrency && !input.warrantyReminderDays) throw badRequest("請至少更新一項帳本偏好設定。");
+        await updateLedgerPreferencesForUser(ctx.user.id, input);
+        return { success: true };
+      }),
+  }),
   categories: router({
     list: protectedProcedure.query(({ ctx }) => getCategoriesForUser(ctx.user.id)),
     create: protectedProcedure
@@ -109,6 +130,31 @@ export const ledgerRouter = router({
       );
     }),
     stats: protectedProcedure.input(filtersSchema.optional()).query(({ ctx, input }) => getAssetStatsForUser(ctx.user.id, input ?? {})),
+    dashboard: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
+      const filters = input ?? {};
+      const [preferences, records, warrantyRecords] = await Promise.all([
+        getLedgerPreferencesForUser(ctx.user.id),
+        listItemsForUser(ctx.user.id, filters),
+        getWarrantyItemsForUser(ctx.user.id),
+      ]);
+      const converted = await buildConvertedAssetSummary(records, preferences.preferredCurrency);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const warranty = warrantyRecords.map(record => {
+        const warrantyExpiryDate = record.item.warrantyExpiryDate!;
+        const daysRemaining = Math.ceil((warrantyExpiryDate.getTime() - today.getTime()) / 86_400_000);
+        return { id: record.item.id, name: record.item.name, categoryName: record.categoryName, warrantyExpiryDate, daysRemaining };
+      });
+      return {
+        preferences,
+        converted,
+        warranty: {
+          overdue: warranty.filter(item => item.daysRemaining < 0),
+          upcoming: warranty.filter(item => item.daysRemaining >= 0 && item.daysRemaining <= preferences.warrantyReminderDays),
+          covered: warranty.filter(item => item.daysRemaining > preferences.warrantyReminderDays),
+        },
+      };
+    }),
     create: protectedProcedure
       .input(z.object({ values: itemValuesSchema, image: imageSchema }))
       .mutation(async ({ ctx, input }) => {
@@ -118,6 +164,7 @@ export const ledgerRouter = router({
           ...input.values,
           purchaseAmount: String(input.values.purchaseAmount),
           purchaseDate: new Date(`${input.values.purchaseDate}T00:00:00`),
+          warrantyExpiryDate: input.values.warrantyExpiryDate ? new Date(`${input.values.warrantyExpiryDate}T00:00:00`) : null,
           note: input.values.note || null,
           ...image,
         });
@@ -134,6 +181,7 @@ export const ledgerRouter = router({
           ...input.values,
           purchaseAmount: String(input.values.purchaseAmount),
           purchaseDate: new Date(`${input.values.purchaseDate}T00:00:00`),
+          warrantyExpiryDate: input.values.warrantyExpiryDate ? new Date(`${input.values.warrantyExpiryDate}T00:00:00`) : null,
           note: input.values.note || null,
           ...imageUpdate,
         });
@@ -169,6 +217,7 @@ export const ledgerRouter = router({
               ...row,
               purchaseAmount: String(row.purchaseAmount),
               purchaseDate: new Date(`${row.purchaseDate}T00:00:00`),
+              warrantyExpiryDate: row.warrantyExpiryDate ? new Date(`${row.warrantyExpiryDate}T00:00:00`) : null,
               note: row.note || null,
               imageKey: null,
               imageUrl: null,

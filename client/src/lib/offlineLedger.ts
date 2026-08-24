@@ -10,6 +10,7 @@ export type OfflineItem = {
     purchaseAmount: number;
     currency: string;
     purchaseDate: string;
+    warrantyExpiryDate?: string | null;
     categoryId: number;
     status: LedgerStatus;
     note?: string | null;

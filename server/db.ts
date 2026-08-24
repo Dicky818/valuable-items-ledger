@@ -4,10 +4,13 @@ import {
   count,
   desc,
   eq,
+  gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   like,
+  lt,
   lte,
   or,
   sql,
@@ -16,6 +19,7 @@ import {
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   categories,
+  exchangeRates,
   items,
   type InsertCategory,
   type InsertItem,
@@ -110,6 +114,26 @@ export async function getUserByOpenId(openId: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
+export async function getLedgerPreferencesForUser(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const result = await db
+    .select({ preferredCurrency: users.preferredCurrency, warrantyReminderDays: users.warrantyReminderDays })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return result[0] ?? { preferredCurrency: "TWD", warrantyReminderDays: 30 };
+}
+
+export async function updateLedgerPreferencesForUser(
+  userId: number,
+  values: { preferredCurrency?: string; warrantyReminderDays?: number },
+) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  await db.update(users).set(values).where(eq(users.id, userId));
+}
+
 const defaultCategories = ["3C", "手錶", "鞋服", "皮件／錢包", "其他"];
 
 export type LedgerFilters = {
@@ -120,6 +144,8 @@ export type LedgerFilters = {
   maxAmount?: number;
   startDate?: string;
   endDate?: string;
+  warrantyStatus?: "overdue" | "upcoming" | "covered" | "none";
+  warrantyWindowDays?: number;
   includeDeleted?: boolean;
   sortBy?: "purchaseDate" | "purchaseAmount" | "createdAt";
   sortDirection?: "asc" | "desc";
@@ -236,6 +262,16 @@ function buildItemConditions(userId: number, filters: LedgerFilters) {
   }
   if (filters.startDate) conditions.push(gte(items.purchaseDate, new Date(`${filters.startDate}T00:00:00`)));
   if (filters.endDate) conditions.push(lte(items.purchaseDate, new Date(`${filters.endDate}T23:59:59`)));
+  if (filters.warrantyStatus) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const reminderEnd = new Date(today.getTime() + (filters.warrantyWindowDays ?? 30) * 86_400_000);
+    conditions.push(eq(items.status, "owned"));
+    if (filters.warrantyStatus === "overdue") conditions.push(and(isNotNull(items.warrantyExpiryDate), lt(items.warrantyExpiryDate, today))!);
+    if (filters.warrantyStatus === "upcoming") conditions.push(and(isNotNull(items.warrantyExpiryDate), gte(items.warrantyExpiryDate, today), lte(items.warrantyExpiryDate, reminderEnd))!);
+    if (filters.warrantyStatus === "covered") conditions.push(and(isNotNull(items.warrantyExpiryDate), gt(items.warrantyExpiryDate, reminderEnd))!);
+    if (filters.warrantyStatus === "none") conditions.push(isNull(items.warrantyExpiryDate));
+  }
   if (filters.search?.trim()) {
     const pattern = `%${filters.search.trim()}%`;
     conditions.push(or(like(items.name, pattern), like(items.note, pattern))!);
@@ -348,4 +384,22 @@ export async function getAssetStatsForUser(userId: number, filters: LedgerFilter
     .where(and(...buildItemConditions(userId, { ...baseFilters, statuses: ["owned"] })))
     .groupBy(items.currency);
   return { historical, owned };
+}
+
+export async function getWarrantyItemsForUser(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db
+    .select({ item: items, categoryName: categories.name })
+    .from(items)
+    .innerJoin(categories, eq(items.categoryId, categories.id))
+    .where(
+      and(
+        eq(items.userId, userId),
+        eq(items.status, "owned"),
+        isNull(items.deletedAt),
+        isNotNull(items.warrantyExpiryDate),
+      ),
+    )
+    .orderBy(asc(items.warrantyExpiryDate));
 }

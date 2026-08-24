@@ -155,6 +155,7 @@ const plugins = [react(), tailwindcss(), jsxLocPlugin(), vitePluginManusRuntime(
 export default defineConfig({
   plugins,
   resolve: {
+    dedupe: ["react", "react-dom", "@trpc/react-query", "@tanstack/react-query"],
     alias: {
       "@": path.resolve(import.meta.dirname, "client", "src"),
       "@shared": path.resolve(import.meta.dirname, "shared"),
@@ -162,6 +163,9 @@ export default defineConfig({
     },
   },
   envDir: path.resolve(import.meta.dirname),
+  optimizeDeps: {
+    exclude: ["@trpc/server"],
+  },
   root: path.resolve(import.meta.dirname, "client"),
   publicDir: path.resolve(import.meta.dirname, "client", "public"),
   build: {
