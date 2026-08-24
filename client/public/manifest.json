@@ -1,0 +1,10 @@
+{
+  "name": "珍藏帳本",
+  "short_name": "珍藏帳本",
+  "description": "安全、私密的個人貴重物品記錄與資產總覽。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f2",
+  "theme_color": "#0c332e",
+  "icons": [{ "src": "/manus-storage/ledger-icon_63c35c31.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

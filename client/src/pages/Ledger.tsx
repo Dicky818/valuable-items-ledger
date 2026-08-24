@@ -1,0 +1,493 @@
+import { useAuth } from "@/_core/hooks/useAuth";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { useTheme } from "@/contexts/ThemeContext";
+import { trpc } from "@/lib/trpc";
+import { ledgerOfflineDb, type LedgerStatus, type OfflineItem } from "@/lib/offlineLedger";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ArchiveRestore,
+  ChevronDown,
+  CircleAlert,
+  Download,
+  FileSpreadsheet,
+  Filter,
+  ImagePlus,
+  Loader2,
+  Moon,
+  PackageOpen,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  Sun,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+type Mode = "active" | "recycle";
+type Status = LedgerStatus;
+type LedgerItem = {
+  id: number;
+  categoryId: number;
+  categoryName: string;
+  name: string;
+  purchaseAmount: string;
+  currency: string;
+  purchaseDate: Date;
+  status: Status;
+  note: string | null;
+  imageUrl: string | null;
+  deletedAt: Date | null;
+};
+
+type ItemDraft = {
+  name: string;
+  purchaseAmount: string;
+  currency: string;
+  purchaseDate: string;
+  categoryId: string;
+  status: Status;
+  note: string;
+};
+
+type ImportMapping = Record<"name" | "purchaseAmount" | "purchaseDate" | "category" | "currency" | "status" | "note", string>;
+
+const statusLabels: Record<Status, string> = {
+  owned: "持有中",
+  sold: "已售出",
+  gifted: "已贈與",
+  lost: "已遺失",
+};
+
+const statusStyles: Record<Status, string> = {
+  owned: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  sold: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  gifted: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  lost: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+
+const defaultDraft = (categoryId = ""): ItemDraft => ({
+  name: "",
+  purchaseAmount: "",
+  currency: "TWD",
+  purchaseDate: new Date().toISOString().slice(0, 10),
+  categoryId,
+  status: "owned",
+  note: "",
+});
+
+function formatMoney(value: number | string, currency = "TWD") {
+  const amount = Number(value || 0);
+  try {
+    return new Intl.NumberFormat("zh-TW", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount);
+  } catch {
+    return `${currency} ${amount.toLocaleString("zh-TW", { maximumFractionDigits: 2 })}`;
+  }
+}
+
+function formatDate(value: Date | string) {
+  const date = typeof value === "string" ? new Date(`${value}T00:00:00`) : value;
+  return new Intl.DateTimeFormat("zh-TW", { year: "numeric", month: "short", day: "numeric" }).format(date);
+}
+
+function daysHeld(value: Date | string) {
+  const date = typeof value === "string" ? new Date(`${value}T00:00:00`) : value;
+  const localToday = new Date();
+  localToday.setHours(0, 0, 0, 0);
+  return Math.max(0, Math.floor((localToday.getTime() - date.getTime()) / 86_400_000));
+}
+
+function compactTotals(items: LedgerItem[], ownedOnly: boolean) {
+  const grouped = new Map<string, { amount: number; count: number }>();
+  for (const item of items) {
+    if (ownedOnly && item.status !== "owned") continue;
+    const current = grouped.get(item.currency) ?? { amount: 0, count: 0 };
+    current.amount += Number(item.purchaseAmount);
+    current.count += 1;
+    grouped.set(item.currency, current);
+  }
+  return Array.from(grouped.entries()).map(([currency, value]) => ({ currency, ...value }));
+}
+
+async function compressImage(file: File) {
+  if (!file.type.startsWith("image/")) throw new Error("請選擇圖片檔案。");
+  const bitmap = await createImageBitmap(file);
+  const longest = Math.max(bitmap.width, bitmap.height);
+  const scale = Math.min(1, 1600 / longest);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("無法處理圖片。");
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/webp", 0.84));
+  bitmap.close();
+  if (!blob) throw new Error("無法壓縮圖片。");
+  if (blob.size > 5 * 1024 * 1024) throw new Error("壓縮後照片仍超過 5 MB，請換一張較小的圖片。");
+  return new Promise<{ dataUrl: string; contentType: "image/webp" }>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ dataUrl: String(reader.result), contentType: "image/webp" });
+    reader.onerror = () => reject(new Error("無法讀取壓縮後圖片。"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function parseCsv(content: string) {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < content.length; index += 1) {
+    const char = content[index];
+    const next = content[index + 1];
+    if (char === '"' && quoted && next === '"') {
+      cell += '"';
+      index += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      row.push(cell.trim());
+      cell = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) {
+      if (char === "\r" && next === "\n") index += 1;
+      row.push(cell.trim());
+      if (row.some(value => value.length > 0)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(value => value.length > 0)) rows.push(row);
+  return rows;
+}
+
+function csvEscape(value: string | number | null | undefined) {
+  const text = String(value ?? "");
+  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function normaliseStatus(value: string): Status | null {
+  const status = value.trim().toLowerCase();
+  const mapping: Record<string, Status> = {
+    owned: "owned", "持有中": "owned", "持有": "owned",
+    sold: "sold", "已售出": "sold", "售出": "sold",
+    gifted: "gifted", "已贈與": "gifted", "贈與": "gifted",
+    lost: "lost", "已遺失": "lost", "遺失": "lost",
+  };
+  return mapping[status] ?? null;
+}
+
+export default function Ledger({ mode = "active" }: { mode?: Mode }) {
+  const { user } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const utils = trpc.useUtils();
+  const [search, setSearch] = useState("");
+  const [categoryIds, setCategoryIds] = useState<number[]>([]);
+  const [statuses, setStatuses] = useState<Status[]>([]);
+  const [amountMin, setAmountMin] = useState("");
+  const [amountMax, setAmountMax] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [sort, setSort] = useState("purchaseDate-desc");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [isOnline, setIsOnline] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
+  const [queuedItems, setQueuedItems] = useState<OfflineItem[]>([]);
+  const [cachedItems, setCachedItems] = useState<LedgerItem[]>([]);
+  const [itemDialogOpen, setItemDialogOpen] = useState(false);
+  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<LedgerItem | null>(null);
+  const [draft, setDraft] = useState<ItemDraft>(defaultDraft());
+  const [photo, setPhoto] = useState<{ dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" } | null>(null);
+  const [removeExistingPhoto, setRemoveExistingPhoto] = useState(false);
+  const [categoryName, setCategoryName] = useState("");
+  const [bulkCategory, setBulkCategory] = useState("");
+  const [bulkStatus, setBulkStatus] = useState("");
+  const [importHeaders, setImportHeaders] = useState<string[]>([]);
+  const [importRows, setImportRows] = useState<string[][]>([]);
+  const [importMapping, setImportMapping] = useState<ImportMapping>({ name: "", purchaseAmount: "", purchaseDate: "", category: "", currency: "", status: "", note: "" });
+  const parentRef = useRef<HTMLDivElement>(null);
+  const queryFilters = useMemo(() => {
+    const [sortBy, sortDirection] = sort.split("-") as ["purchaseDate" | "purchaseAmount", "asc" | "desc"];
+    return {
+      categoryIds: categoryIds.length ? categoryIds : undefined,
+      statuses: statuses.length ? statuses : undefined,
+      minAmount: amountMin ? Number(amountMin) : undefined,
+      maxAmount: amountMax ? Number(amountMax) : undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      includeDeleted: mode === "recycle",
+      sortBy,
+      sortDirection,
+    };
+  }, [amountMax, amountMin, categoryIds, endDate, mode, sort, startDate, statuses]);
+  const categoriesQuery = trpc.ledger.categories.list.useQuery(undefined, { enabled: !!user });
+  const itemsQuery = trpc.ledger.items.list.useQuery(queryFilters, { enabled: !!user && isOnline, retry: false });
+  const createItem = trpc.ledger.items.create.useMutation();
+  const updateItem = trpc.ledger.items.update.useMutation();
+  const deleteItem = trpc.ledger.items.delete.useMutation();
+  const restoreItem = trpc.ledger.items.restore.useMutation();
+  const bulkUpdate = trpc.ledger.items.bulkUpdate.useMutation();
+  const importItems = trpc.ledger.items.importRows.useMutation();
+  const createCategory = trpc.ledger.categories.create.useMutation();
+  const deleteCategory = trpc.ledger.categories.delete.useMutation();
+  const categories = categoriesQuery.data ?? [];
+
+  const refreshOffline = useCallback(async () => {
+    setQueuedItems(await ledgerOfflineDb.pendingItems.orderBy("createdAt").toArray());
+    const stored = await ledgerOfflineDb.cache.get("items");
+    setCachedItems((stored?.value as LedgerItem[]) ?? []);
+  }, []);
+
+  useEffect(() => { void refreshOffline(); }, [refreshOffline]);
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => { window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline); };
+  }, []);
+  useEffect(() => {
+    if (itemsQuery.data) {
+      void ledgerOfflineDb.cache.put({ key: "items", value: itemsQuery.data, updatedAt: Date.now() });
+      setCachedItems(itemsQuery.data);
+    }
+  }, [itemsQuery.data]);
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.key.toLowerCase() === "n" && !itemDialogOpen && !target?.matches("input, textarea, select, [contenteditable='true']")) {
+        event.preventDefault();
+        openCreate();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [itemDialogOpen, categories]);
+
+  const syncQueued = useCallback(async () => {
+    if (!isOnline || queuedItems.length === 0) return;
+    let synced = 0;
+    for (const pending of queuedItems) {
+      try {
+        await createItem.mutateAsync({ values: pending.values, image: pending.image ?? null });
+        if (pending.id) await ledgerOfflineDb.pendingItems.delete(pending.id);
+        synced += 1;
+      } catch {
+        break;
+      }
+    }
+    if (synced > 0) {
+      await refreshOffline();
+      await utils.ledger.items.list.invalidate();
+      toast.success(`${synced} 筆離線紀錄已同步`);
+    }
+  }, [createItem, isOnline, queuedItems, refreshOffline, utils]);
+  useEffect(() => { void syncQueued(); }, [isOnline, queuedItems.length]);
+
+  const sourceItems = isOnline ? (itemsQuery.data ?? cachedItems) : cachedItems;
+  const queuedAsItems: LedgerItem[] = queuedItems.map((pending, index) => ({
+    id: -(pending.id ?? index + 1), categoryId: pending.values.categoryId,
+    categoryName: categories.find(category => category.id === pending.values.categoryId)?.name ?? "待同步分類",
+    name: pending.values.name, purchaseAmount: String(pending.values.purchaseAmount), currency: pending.values.currency,
+    purchaseDate: new Date(`${pending.values.purchaseDate}T00:00:00`), status: pending.values.status,
+    note: pending.values.note ?? null, imageUrl: pending.image?.dataUrl ?? null, deletedAt: null,
+  }));
+  const visibleItems = useMemo(() => {
+    const needle = search.trim().toLocaleLowerCase("zh-TW");
+    return [...(mode === "active" ? sourceItems.filter(item => !item.deletedAt) : sourceItems.filter(item => item.deletedAt)), ...(mode === "active" ? queuedAsItems : [])]
+      .filter(item => !needle || `${item.name} ${item.note ?? ""}`.toLocaleLowerCase("zh-TW").includes(needle));
+  }, [mode, queuedAsItems, search, sourceItems]);
+  const currentTotals = useMemo(() => compactTotals(visibleItems, true), [visibleItems]);
+  const historicalTotals = useMemo(() => compactTotals(visibleItems, false), [visibleItems]);
+  const virtualizer = useVirtualizer({ count: visibleItems.length, getScrollElement: () => parentRef.current, estimateSize: () => 96, overscan: 8 });
+  const selectedItems = selected.filter(id => visibleItems.some(item => item.id === id));
+  const allSelected = visibleItems.length > 0 && selectedItems.length === visibleItems.length;
+
+  function openCreate() {
+    setEditingItem(null);
+    setDraft(defaultDraft(String(categories[0]?.id ?? "")));
+    setPhoto(null);
+    setRemoveExistingPhoto(false);
+    setItemDialogOpen(true);
+  }
+
+  function openEdit(item: LedgerItem) {
+    if (item.id < 0) { toast.message("此離線紀錄將在恢復連線後自動同步。", { description: "目前可保留在本機佇列中。" }); return; }
+    setEditingItem(item);
+    setDraft({ name: item.name, purchaseAmount: String(item.purchaseAmount), currency: item.currency, purchaseDate: new Date(item.purchaseDate).toISOString().slice(0, 10), categoryId: String(item.categoryId), status: item.status, note: item.note ?? "" });
+    setPhoto(null);
+    setRemoveExistingPhoto(false);
+    setItemDialogOpen(true);
+  }
+
+  async function onPhotoChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const result = await compressImage(file);
+      setPhoto(result);
+      setRemoveExistingPhoto(false);
+    } catch (error) { toast.error(error instanceof Error ? error.message : "照片處理失敗"); }
+  }
+
+  async function saveItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft.categoryId) { toast.error("請選擇分類"); return; }
+    const values = { ...draft, purchaseAmount: Number(draft.purchaseAmount), categoryId: Number(draft.categoryId), note: draft.note || null };
+    if (!Number.isFinite(values.purchaseAmount) || values.purchaseAmount <= 0) { toast.error("購買金額必須大於 0"); return; }
+    try {
+      if (!isOnline && !editingItem) {
+        await ledgerOfflineDb.pendingItems.add({ clientId: crypto.randomUUID(), values, image: photo, createdAt: Date.now() });
+        await refreshOffline();
+        toast.success("已安全儲存在此裝置，恢復連線後會自動同步。");
+      } else if (editingItem) {
+        await updateItem.mutateAsync({ id: editingItem.id, values, image: photo, removeImage: removeExistingPhoto });
+        toast.success("物品已更新");
+      } else {
+        await createItem.mutateAsync({ values, image: photo });
+        toast.success("已加入帳本");
+      }
+      setItemDialogOpen(false);
+      await utils.ledger.items.list.invalidate();
+    } catch (error) { toast.error(error instanceof Error ? error.message : "儲存失敗，請再試一次。"); }
+  }
+
+  async function removeItems(ids: number[]) {
+    const serverIds = ids.filter(id => id > 0);
+    if (!serverIds.length) return;
+    await deleteItem.mutateAsync({ ids: serverIds });
+    setSelected([]);
+    await utils.ledger.items.list.invalidate();
+    toast.success("已移至回收桶", { description: "您可隨時從回收桶還原。" });
+  }
+
+  async function restoreItems(ids: number[]) {
+    await restoreItem.mutateAsync({ ids });
+    setSelected([]);
+    await utils.ledger.items.invalidate();
+    toast.success("物品已還原至帳本");
+  }
+
+  async function applyBulkUpdate() {
+    if (!selectedItems.length || (!bulkCategory && !bulkStatus)) return;
+    await bulkUpdate.mutateAsync({ ids: selectedItems.filter(id => id > 0), categoryId: bulkCategory ? Number(bulkCategory) : undefined, status: bulkStatus ? bulkStatus as Status : undefined });
+    setSelected([]); setBulkCategory(""); setBulkStatus("");
+    await utils.ledger.items.list.invalidate();
+    toast.success("已更新選取項目");
+  }
+
+  function exportCsv() {
+    const header = ["名稱", "購買金額", "幣別", "購買日期", "分類", "狀態", "備註"];
+    const content = [header, ...visibleItems.map(item => [item.name, item.purchaseAmount, item.currency, new Date(item.purchaseDate).toISOString().slice(0, 10), item.categoryName, item.status, item.note ?? ""])].map(row => row.map(csvEscape).join(",")).join("\r\n");
+    const href = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: "text/csv;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = href; anchor.download = `珍藏帳本_${new Date().toISOString().slice(0, 10)}.csv`; anchor.click();
+    URL.revokeObjectURL(href);
+    toast.success(`已匯出 ${visibleItems.length} 筆目前結果`);
+  }
+
+  async function onImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const parsed = parseCsv(await file.text().then(text => text.replace(/^\uFEFF/, "")));
+    if (parsed.length < 2) { toast.error("CSV 必須包含標題列與至少一筆資料。"); return; }
+    const headers = parsed[0];
+    const findHeader = (...names: string[]) => headers.find(header => names.includes(header)) ?? "";
+    setImportHeaders(headers); setImportRows(parsed.slice(1, 251));
+    setImportMapping({
+      name: findHeader("名稱", "name", "Name"), purchaseAmount: findHeader("購買金額", "金額", "purchaseAmount", "amount"),
+      purchaseDate: findHeader("購買日期", "日期", "purchaseDate", "date"), category: findHeader("分類", "category"),
+      currency: findHeader("幣別", "currency"), status: findHeader("狀態", "status"), note: findHeader("備註", "note", "notes"),
+    });
+  }
+
+  const importPreview = useMemo(() => {
+    const index = (field: keyof ImportMapping) => importHeaders.indexOf(importMapping[field]);
+    const otherCategory = categories.find(category => category.name === "其他")?.id ?? categories[0]?.id;
+    return importRows.map((row, rowIndex) => {
+      const value = (field: keyof ImportMapping) => { const position = index(field); return position >= 0 ? row[position] ?? "" : ""; };
+      const name = value("name").trim(); const amount = Number(value("purchaseAmount").replace(/,/g, ""));
+      const rawDate = value("purchaseDate").replaceAll("/", "-"); const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : "";
+      const category = categories.find(entry => entry.name === value("category").trim()); const status = value("status") ? normaliseStatus(value("status")) : "owned";
+      const errors = [!name && "缺少名稱", (!Number.isFinite(amount) || amount <= 0) && "金額無效", !date && "日期需為 YYYY-MM-DD", !status && "狀態無效"].filter(Boolean) as string[];
+      return { rowIndex: rowIndex + 2, name, errors, value: { name, purchaseAmount: amount, purchaseDate: date, categoryId: category?.id ?? otherCategory, currency: (value("currency") || "TWD").toUpperCase(), status: status ?? "owned", note: value("note") || null }, categoryFallback: !category && Boolean(value("category")) };
+    });
+  }, [categories, importHeaders, importMapping, importRows]);
+
+  async function commitImport() {
+    if (!importMapping.name || !importMapping.purchaseAmount || !importMapping.purchaseDate) { toast.error("請對應名稱、購買金額與購買日期欄位。"); return; }
+    const invalid = importPreview.filter(row => row.errors.length);
+    if (invalid.length) { toast.error(`仍有 ${invalid.length} 筆資料無法匯入，請先修正欄位對應或來源檔案。`); return; }
+    await importItems.mutateAsync({ rows: importPreview.map(row => row.value) });
+    setImportDialogOpen(false); await utils.ledger.items.invalidate(); toast.success(`已匯入 ${importPreview.length} 筆物品`);
+  }
+
+  const heading = mode === "recycle" ? "回收桶" : "我的帳本";
+  return (
+    <div className="mx-auto max-w-7xl space-y-5 pb-8">
+      <section className="relative overflow-hidden rounded-[1.75rem] bg-[#0c332e] px-5 py-6 text-[#f8f4e9] shadow-[0_24px_60px_-32px_rgba(12,51,46,0.65)] sm:px-7 sm:py-8">
+        <div className="absolute inset-y-0 right-0 w-2/5 bg-[radial-gradient(circle_at_80%_15%,rgba(216,197,143,0.22),transparent_50%)]" />
+        <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+          <div><p className="mb-2 text-xs font-semibold tracking-[0.18em] text-[#d8c58f]">CHERISH LEDGER</p><h1 className="font-serif text-3xl tracking-tight sm:text-4xl">{heading}</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#e8e1cd]/80">妥善記下每一件值得珍視的物品；資產、記憶與資料主控權，都在您手中。</p></div>
+          <div className="flex flex-wrap gap-2"><Button variant="ghost" size="icon" className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white" onClick={() => toggleTheme?.()} aria-label="切換深色模式">{theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</Button>{mode === "active" && <Button onClick={openCreate} className="rounded-xl bg-[#d8c58f] text-[#143f38] hover:bg-[#eadbb0]"><Plus className="mr-2 h-4 w-4" />新增物品 <kbd className="ml-2 hidden rounded bg-[#143f38]/10 px-1.5 py-0.5 text-[10px] sm:inline">N</kbd></Button>}</div>
+        </div>
+      </section>
+
+      {!isOnline && <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /><div><strong>離線模式</strong><p className="mt-0.5 text-xs opacity-80">新的物品會安全保留在此裝置，恢復連線後自動同步。</p></div></div>}
+      {queuedItems.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#e8f2ef] px-4 py-3 text-sm text-[#165c51] dark:bg-emerald-950/40 dark:text-emerald-200"><span><strong>{queuedItems.length} 筆</strong>紀錄等待同步</span><Button variant="outline" size="sm" className="rounded-lg border-[#83b6ab]" disabled={!isOnline || createItem.isPending} onClick={() => void syncQueued()}><RefreshCw className={`mr-2 h-3.5 w-3.5 ${createItem.isPending ? "animate-spin" : ""}`} />立即同步</Button></div>}
+
+      {mode === "active" ? <section className="grid gap-3 md:grid-cols-2"><TotalCard eyebrow="目前持有" label="仍在身邊的資產" totals={currentTotals} fallback="尚未有持有中的物品" tone="emerald" /><TotalCard eyebrow="歷史累積" label="所有未刪除的購入紀錄" totals={historicalTotals} fallback="目前篩選沒有物品" tone="sand" /></section> : <section className="rounded-2xl border border-dashed bg-muted/30 px-5 py-4 text-sm text-muted-foreground"><ArchiveRestore className="mr-2 inline h-4 w-4" />回收桶中的物品不會計入資產總額。選取後可安全還原至帳本。</section>}
+
+      <section className="rounded-[1.5rem] border bg-card p-3 shadow-[0_14px_35px_-26px_rgba(20,63,56,0.35)] sm:p-4">
+        <div className="flex flex-col gap-3 lg:flex-row">
+          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜尋名稱或備註" className="h-11 rounded-xl border-0 bg-muted/70 pl-10 focus-visible:ring-2" /></div>
+          <div className="flex gap-2"><Select value={sort} onValueChange={setSort}><SelectTrigger className="h-11 min-w-40 rounded-xl"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="purchaseDate-desc">購買日期：新到舊</SelectItem><SelectItem value="purchaseDate-asc">購買日期：舊到新</SelectItem><SelectItem value="purchaseAmount-desc">價格：高到低</SelectItem><SelectItem value="purchaseAmount-asc">價格：低到高</SelectItem></SelectContent></Select><Button variant="outline" className="h-11 rounded-xl" onClick={() => setAdvancedOpen(value => !value)}><Filter className="mr-2 h-4 w-4" />篩選 <ChevronDown className={`ml-1 h-3.5 w-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`} /></Button></div>
+        </div>
+        <div className="mt-3 flex gap-2 overflow-x-auto pb-1" aria-label="分類篩選">{categories.map(category => { const active = categoryIds.includes(category.id); return <button key={category.id} onClick={() => setCategoryIds(current => active ? current.filter(id => id !== category.id) : [...current, category.id])} className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition ${active ? "bg-[#166458] text-white" : "bg-muted text-muted-foreground hover:bg-accent"}`}>{category.name}</button>; })}<button onClick={() => setCategoryDialogOpen(true)} className="whitespace-nowrap rounded-full border border-dashed px-3 py-1.5 text-xs text-muted-foreground hover:border-[#166458] hover:text-[#166458]">管理分類</button></div>
+        {advancedOpen && <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2 lg:grid-cols-4"><Field label="最低金額"><Input type="number" min="0" inputMode="decimal" value={amountMin} onChange={event => setAmountMin(event.target.value)} placeholder="不限" /></Field><Field label="最高金額"><Input type="number" min="0" inputMode="decimal" value={amountMax} onChange={event => setAmountMax(event.target.value)} placeholder="不限" /></Field><Field label="購買日期從"><Input type="date" value={startDate} onChange={event => setStartDate(event.target.value)} /></Field><Field label="購買日期至"><Input type="date" value={endDate} onChange={event => setEndDate(event.target.value)} /></Field><div className="sm:col-span-2 lg:col-span-4"><p className="mb-2 text-xs font-medium text-muted-foreground">狀態</p><div className="flex flex-wrap gap-2">{(Object.keys(statusLabels) as Status[]).map(status => <button key={status} onClick={() => setStatuses(current => current.includes(status) ? current.filter(item => item !== status) : [...current, status])} className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${statuses.includes(status) ? statusStyles[status] : "bg-muted text-muted-foreground"}`}>{statusLabels[status]}</button>)}<button className="px-2 text-xs text-muted-foreground underline-offset-4 hover:underline" onClick={() => { setStatuses([]); setAmountMin(""); setAmountMax(""); setStartDate(""); setEndDate(""); setCategoryIds([]); }}>清除篩選</button></div></div></div>}
+      </section>
+
+      <section className="overflow-hidden rounded-[1.5rem] border bg-card shadow-[0_14px_35px_-26px_rgba(20,63,56,0.3)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5"><div><h2 className="font-semibold">{mode === "recycle" ? "已刪除的物品" : "物品清單"}</h2><p className="mt-0.5 text-xs text-muted-foreground">{visibleItems.length} 筆結果{search && " · 本機即時搜尋"}</p></div><div className="flex gap-2">{mode === "active" && <><Button variant="ghost" size="sm" className="rounded-lg" onClick={exportCsv} disabled={!visibleItems.length}><Download className="mr-1.5 h-3.5 w-3.5" />匯出</Button><Button variant="ghost" size="sm" className="rounded-lg" onClick={() => setImportDialogOpen(true)}><Upload className="mr-1.5 h-3.5 w-3.5" />匯入</Button></>}</div></div>
+        {selectedItems.length > 0 && <div className="flex flex-wrap items-center gap-2 border-b bg-muted/50 px-4 py-2.5 text-sm"><span className="mr-1 font-medium">已選取 {selectedItems.length} 筆</span>{mode === "active" ? <><Select value={bulkCategory} onValueChange={setBulkCategory}><SelectTrigger className="h-8 w-32 bg-background text-xs"><SelectValue placeholder="改分類" /></SelectTrigger><SelectContent>{categories.map(category => <SelectItem key={category.id} value={String(category.id)}>{category.name}</SelectItem>)}</SelectContent></Select><Select value={bulkStatus} onValueChange={setBulkStatus}><SelectTrigger className="h-8 w-32 bg-background text-xs"><SelectValue placeholder="改狀態" /></SelectTrigger><SelectContent>{(Object.keys(statusLabels) as Status[]).map(status => <SelectItem key={status} value={status}>{statusLabels[status]}</SelectItem>)}</SelectContent></Select><Button size="sm" className="h-8 rounded-lg" onClick={() => void applyBulkUpdate()} disabled={(!bulkCategory && !bulkStatus) || bulkUpdate.isPending}>套用</Button><Button size="sm" variant="ghost" className="h-8 text-destructive hover:text-destructive" onClick={() => void removeItems(selectedItems)}><Trash2 className="mr-1.5 h-3.5 w-3.5" />移至回收桶</Button></> : <Button size="sm" className="h-8 rounded-lg" onClick={() => void restoreItems(selectedItems)}><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />還原</Button>}<button className="ml-auto text-xs text-muted-foreground hover:underline" onClick={() => setSelected([])}>取消</button></div>}
+        {itemsQuery.isLoading && isOnline ? <div className="flex min-h-72 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-[#166458]" /></div> : visibleItems.length === 0 ? <EmptyState mode={mode} onCreate={openCreate} /> : <div ref={parentRef} className="h-[min(59vh,660px)] overflow-auto"><div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>{virtualizer.getVirtualItems().map(virtualRow => { const item = visibleItems[virtualRow.index]; const checked = selectedItems.includes(item.id); return <div key={item.id} className="absolute left-0 top-0 w-full px-3 sm:px-4" style={{ height: virtualRow.size, transform: `translateY(${virtualRow.start}px)` }}><div className="grid h-full grid-cols-[auto_1fr_auto] items-center gap-3 border-b py-3"><Checkbox checked={checked} onCheckedChange={() => setSelected(current => checked ? current.filter(id => id !== item.id) : [...current, item.id])} aria-label={`選取 ${item.name}`} /><button className="min-w-0 text-left" onClick={() => openEdit(item)}><div className="flex min-w-0 items-center gap-2"><span className="truncate font-medium">{item.name}</span>{item.id < 0 && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">待同步</span>}<span className={`hidden rounded-full px-2 py-0.5 text-[10px] font-medium sm:inline ${statusStyles[item.status]}`}>{statusLabels[item.status]}</span></div><div className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground"><span>{item.categoryName}</span><span>購入 {formatDate(item.purchaseDate)}</span>{mode === "active" && item.status === "owned" && <span>持有 {daysHeld(item.purchaseDate)} 天</span>}</div></button><div className="flex items-center gap-1.5"><p className="hidden text-right text-sm font-semibold sm:block">{formatMoney(item.purchaseAmount, item.currency)}</p>{mode === "active" ? <><Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg" onClick={() => openEdit(item)} aria-label={`編輯 ${item.name}`}><Pencil className="h-3.5 w-3.5" /></Button><Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-destructive hover:text-destructive" onClick={() => void removeItems([item.id])} aria-label={`刪除 ${item.name}`}><Trash2 className="h-3.5 w-3.5" /></Button></> : <Button variant="ghost" size="sm" className="rounded-lg text-[#166458]" onClick={() => void restoreItems([item.id])}><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />還原</Button>}</div></div></div>; })}</div></div>}
+      </section>
+
+      <ItemDialog open={itemDialogOpen} onOpenChange={setItemDialogOpen} draft={draft} setDraft={setDraft} categories={categories} editingItem={editingItem} photo={photo} setPhoto={setPhoto} removeExistingPhoto={removeExistingPhoto} setRemoveExistingPhoto={setRemoveExistingPhoto} onPhotoChange={onPhotoChange} onSubmit={saveItem} isSubmitting={createItem.isPending || updateItem.isPending} />
+      <CategoryDialog open={categoryDialogOpen} onOpenChange={setCategoryDialogOpen} categories={categories} categoryName={categoryName} setCategoryName={setCategoryName} onCreate={async () => { if (!categoryName.trim()) return; try { await createCategory.mutateAsync({ name: categoryName.trim() }); setCategoryName(""); await utils.ledger.categories.invalidate(); toast.success("已新增自訂分類"); } catch { toast.error("分類名稱已存在或無法新增。"); } }} onDelete={async id => { try { await deleteCategory.mutateAsync({ id }); await utils.ledger.categories.invalidate(); toast.success("已刪除自訂分類"); } catch (error) { toast.error(error instanceof Error ? error.message : "無法刪除分類"); } }} />
+      <ImportDialog open={importDialogOpen} onOpenChange={setImportDialogOpen} headers={importHeaders} mapping={importMapping} setMapping={setImportMapping} preview={importPreview} onFile={onImportFile} onCommit={() => void commitImport()} isImporting={importItems.isPending} />
+    </div>
+  );
+}
+
+function TotalCard({ eyebrow, label, totals, fallback, tone }: { eyebrow: string; label: string; totals: { currency: string; amount: number; count: number }[]; fallback: string; tone: "emerald" | "sand" }) {
+  const accent = tone === "emerald" ? "bg-[#e8f2ef] text-[#165c51] dark:bg-emerald-950/40 dark:text-emerald-200" : "bg-[#f5eedc] text-[#765c25] dark:bg-amber-950/30 dark:text-amber-200";
+  return <article className={`rounded-[1.35rem] p-5 ${accent}`}><p className="text-xs font-semibold tracking-[0.14em] opacity-70">{eyebrow}</p><h2 className="mt-1 text-sm opacity-80">{label}</h2>{totals.length ? <div className="mt-4 space-y-1">{totals.map(total => <div key={total.currency} className="flex items-baseline justify-between gap-3"><span className="text-2xl font-semibold tracking-tight sm:text-3xl">{formatMoney(total.amount, total.currency)}</span><span className="text-xs opacity-70">{total.count} 件</span></div>)}</div> : <p className="mt-4 text-sm opacity-70">{fallback}</p>}</article>;
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="grid gap-1.5 text-xs font-medium text-muted-foreground"><span>{label}</span>{children}</label>; }
+
+function EmptyState({ mode, onCreate }: { mode: Mode; onCreate: () => void }) { return <div className="flex min-h-72 flex-col items-center justify-center px-5 text-center"><div className="rounded-2xl bg-[#e8f2ef] p-3 text-[#166458] dark:bg-emerald-950/40"><PackageOpen className="h-6 w-6" /></div><h3 className="mt-4 font-semibold">{mode === "recycle" ? "回收桶目前是空的" : "從第一件珍藏開始"}</h3><p className="mt-1 max-w-sm text-sm leading-6 text-muted-foreground">{mode === "recycle" ? "刪除的物品會出現在這裡，直到您選擇還原。" : "記下名稱、價格與購入日期，就能隨時掌握擁有的價值。"}</p>{mode === "active" && <Button onClick={onCreate} className="mt-4 rounded-xl bg-[#166458] hover:bg-[#104c43]"><Plus className="mr-2 h-4 w-4" />加入第一件物品</Button>}</div>; }
+
+function ItemDialog({ open, onOpenChange, draft, setDraft, categories, editingItem, photo, setPhoto, removeExistingPhoto, setRemoveExistingPhoto, onPhotoChange, onSubmit, isSubmitting }: { open: boolean; onOpenChange: (open: boolean) => void; draft: ItemDraft; setDraft: React.Dispatch<React.SetStateAction<ItemDraft>>; categories: { id: number; name: string }[]; editingItem: LedgerItem | null; photo: { dataUrl: string } | null; setPhoto: (photo: null) => void; removeExistingPhoto: boolean; setRemoveExistingPhoto: (value: boolean) => void; onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; isSubmitting: boolean }) {
+  const photoUrl = photo?.dataUrl ?? (!removeExistingPhoto ? editingItem?.imageUrl : null);
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[90vh] overflow-y-auto rounded-2xl sm:max-w-2xl"><DialogHeader><DialogTitle>{editingItem ? "編輯物品" : "新增物品"}</DialogTitle><DialogDescription>必填欄位會在儲存前再次驗證。照片將壓縮後以私有方式保存。</DialogDescription></DialogHeader><form className="grid gap-4 py-2" onSubmit={onSubmit}><div className="grid gap-4 sm:grid-cols-2"><Field label="物品名稱"><Input required maxLength={100} value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="例如：旅行手錶" /></Field><Field label="購買金額"><Input required type="number" min="0.01" step="0.01" inputMode="decimal" value={draft.purchaseAmount} onChange={event => setDraft(current => ({ ...current, purchaseAmount: event.target.value }))} placeholder="0.00" /></Field><Field label="購買日期"><Input required type="date" max={new Date().toISOString().slice(0, 10)} value={draft.purchaseDate} onChange={event => setDraft(current => ({ ...current, purchaseDate: event.target.value }))} /></Field><Field label="分類"><Select value={draft.categoryId} onValueChange={value => setDraft(current => ({ ...current, categoryId: value }))}><SelectTrigger><SelectValue placeholder="選擇分類" /></SelectTrigger><SelectContent>{categories.map(category => <SelectItem key={category.id} value={String(category.id)}>{category.name}</SelectItem>)}</SelectContent></Select></Field><Field label="幣別"><Input required maxLength={3} value={draft.currency} onChange={event => setDraft(current => ({ ...current, currency: event.target.value.toUpperCase() }))} placeholder="TWD" /></Field><Field label="狀態"><Select value={draft.status} onValueChange={value => setDraft(current => ({ ...current, status: value as Status }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(Object.keys(statusLabels) as Status[]).map(status => <SelectItem key={status} value={status}>{statusLabels[status]}</SelectItem>)}</SelectContent></Select></Field></div><Field label="備註"><Textarea value={draft.note} maxLength={4000} onChange={event => setDraft(current => ({ ...current, note: event.target.value }))} placeholder="保固、購買地點或值得記下的細節" className="min-h-22 resize-y" /></Field><div><Label className="text-xs text-muted-foreground">照片（選填，單張）</Label>{photoUrl ? <div className="mt-2 flex items-center gap-3"><img src={photoUrl} alt="物品預覽" className="h-16 w-16 rounded-xl object-cover" /><div className="space-y-1"><p className="text-xs text-muted-foreground">上傳時會壓縮為 WebP，最大 5 MB。</p><button type="button" className="text-xs text-destructive hover:underline" onClick={() => { setPhoto(null); setRemoveExistingPhoto(true); }}>移除照片</button></div></div> : <label className="mt-2 flex h-20 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed text-sm text-muted-foreground hover:border-[#166458] hover:text-[#166458]"><ImagePlus className="h-4 w-4" />選擇並壓縮照片<input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={onPhotoChange} /></label>}</div><DialogFooter className="mt-2"><Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" className="rounded-xl bg-[#166458] hover:bg-[#104c43]" disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{editingItem ? "儲存變更" : "加入帳本"}</Button></DialogFooter></form></DialogContent></Dialog>;
+}
+
+function CategoryDialog({ open, onOpenChange, categories, categoryName, setCategoryName, onCreate, onDelete }: { open: boolean; onOpenChange: (open: boolean) => void; categories: { id: number; name: string; isSystem: number }[]; categoryName: string; setCategoryName: (value: string) => void; onCreate: () => Promise<void>; onDelete: (id: number) => Promise<void> }) { return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="rounded-2xl sm:max-w-lg"><DialogHeader><DialogTitle>管理分類</DialogTitle><DialogDescription>系統分類供所有帳本使用；自訂分類只屬於您的帳戶。</DialogDescription></DialogHeader><div className="flex gap-2"><Input maxLength={50} value={categoryName} onChange={event => setCategoryName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void onCreate(); } }} placeholder="新增自訂分類" /><Button onClick={() => void onCreate()} className="rounded-xl"><Plus className="h-4 w-4" /></Button></div><div className="max-h-60 space-y-1 overflow-auto pt-1">{categories.map(category => <div key={category.id} className="flex items-center justify-between rounded-xl px-3 py-2 text-sm hover:bg-muted"><span>{category.name}{category.isSystem ? <span className="ml-2 text-xs text-muted-foreground">系統</span> : null}</span>{!category.isSystem && <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => void onDelete(category.id)} aria-label={`刪除 ${category.name}`}><Trash2 className="h-3.5 w-3.5" /></Button>}</div>)}</div></DialogContent></Dialog>; }
+
+function ImportDialog({ open, onOpenChange, headers, mapping, setMapping, preview, onFile, onCommit, isImporting }: { open: boolean; onOpenChange: (open: boolean) => void; headers: string[]; mapping: ImportMapping; setMapping: React.Dispatch<React.SetStateAction<ImportMapping>>; preview: { rowIndex: number; name: string; errors: string[]; categoryFallback: boolean }[]; onFile: (event: ChangeEvent<HTMLInputElement>) => void; onCommit: () => void; isImporting: boolean }) { const fields: { key: keyof ImportMapping; label: string; required?: boolean }[] = [{ key: "name", label: "物品名稱", required: true }, { key: "purchaseAmount", label: "購買金額", required: true }, { key: "purchaseDate", label: "購買日期", required: true }, { key: "category", label: "分類" }, { key: "currency", label: "幣別" }, { key: "status", label: "狀態" }, { key: "note", label: "備註" }]; const invalid = preview.filter(row => row.errors.length).length; return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[90vh] overflow-y-auto rounded-2xl sm:max-w-3xl"><DialogHeader><DialogTitle>匯入 CSV</DialogTitle><DialogDescription>先選擇 CSV，再確認欄位對應與資料預覽。最多一次匯入 250 筆。</DialogDescription></DialogHeader><label className="flex h-24 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed text-sm text-muted-foreground hover:border-[#166458] hover:text-[#166458]"><FileSpreadsheet className="h-5 w-5" />選擇 CSV 檔<input className="sr-only" type="file" accept=".csv,text/csv" onChange={onFile} /></label>{headers.length > 0 && <><div className="grid gap-3 sm:grid-cols-2">{fields.map(field => <Field key={field.key} label={`${field.label}${field.required ? "（必填）" : ""}`}><Select value={mapping[field.key] || "__none"} onValueChange={value => setMapping(current => ({ ...current, [field.key]: value === "__none" ? "" : value }))}><SelectTrigger><SelectValue placeholder="不匯入" /></SelectTrigger><SelectContent><SelectItem value="__none">不匯入</SelectItem>{headers.map(header => <SelectItem key={header} value={header}>{header}</SelectItem>)}</SelectContent></Select></Field>)}</div><div className="rounded-xl border"><div className="flex items-center justify-between border-b px-3 py-2 text-xs"><span>預覽前 {Math.min(8, preview.length)} 筆</span><span className={invalid ? "text-destructive" : "text-emerald-600"}>{invalid ? `${invalid} 筆需修正` : "資料格式有效"}</span></div><div className="max-h-48 overflow-auto">{preview.slice(0, 8).map(row => <div key={row.rowIndex} className="flex items-center justify-between gap-3 border-b px-3 py-2 text-xs last:border-0"><span className="min-w-0 truncate">第 {row.rowIndex} 列 · {row.name || "（無名稱）"}</span><span className={row.errors.length ? "text-destructive" : "text-muted-foreground"}>{row.errors.join("、") || (row.categoryFallback ? "未知分類將歸入其他" : "可匯入")}</span></div>)}</div></div><DialogFooter><Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button><Button onClick={onCommit} className="rounded-xl bg-[#166458] hover:bg-[#104c43]" disabled={isImporting || invalid > 0}>{isImporting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}匯入 {preview.length} 筆</Button></DialogFooter></>}</DialogContent></Dialog>; }

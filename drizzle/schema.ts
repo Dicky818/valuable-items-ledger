@@ -1,4 +1,15 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import {
+  date,
+  decimal,
+  index,
+  int,
+  mysqlEnum,
+  mysqlTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  varchar,
+} from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -25,4 +36,57 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+export const itemStatusValues = ["owned", "sold", "gifted", "lost"] as const;
+
+export const categories = mysqlTable(
+  "categories",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").references(() => users.id, { onDelete: "cascade" }),
+    ownerKey: int("ownerKey").notNull().default(0),
+    name: varchar("name", { length: 50 }).notNull(),
+    isSystem: int("isSystem").notNull().default(0),
+    sortOrder: int("sortOrder").notNull().default(0),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("categories_owner_name_unique").on(table.ownerKey, table.name),
+    index("categories_user_idx").on(table.userId),
+  ],
+);
+
+export const items = mysqlTable(
+  "items",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    categoryId: int("categoryId")
+      .notNull()
+      .references(() => categories.id),
+    name: varchar("name", { length: 100 }).notNull(),
+    purchaseAmount: decimal("purchaseAmount", { precision: 12, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 3 }).notNull().default("TWD"),
+    purchaseDate: date("purchaseDate").notNull(),
+    status: mysqlEnum("status", itemStatusValues).notNull().default("owned"),
+    note: text("note"),
+    imageKey: text("imageKey"),
+    imageUrl: text("imageUrl"),
+    deletedAt: timestamp("deletedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    index("items_owner_active_idx").on(table.userId, table.deletedAt, table.status),
+    index("items_owner_purchase_date_idx").on(table.userId, table.purchaseDate),
+    index("items_owner_price_idx").on(table.userId, table.purchaseAmount),
+    index("items_owner_category_idx").on(table.userId, table.categoryId),
+  ],
+);
+
+export type Category = typeof categories.$inferSelect;
+export type InsertCategory = typeof categories.$inferInsert;
+export type Item = typeof items.$inferSelect;
+export type InsertItem = typeof items.$inferInsert;
