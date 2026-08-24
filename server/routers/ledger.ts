@@ -1,14 +1,17 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
+  addItemPhotosForUser,
   bulkUpdateItemsForUser,
   createCategoryForUser,
   createItemForUser,
   deleteCategoryForUser,
+  deleteItemPhotoForUser,
   getAccessibleCategory,
   getAssetStatsForUser,
   getCategoriesForUser,
   getItemForUser,
+  getItemPhotosForUser,
   getLedgerPreferencesForUser,
   getWarrantyItemsForUser,
   listItemsForUser,
@@ -43,13 +46,13 @@ const itemValuesSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["warrantyExpiryDate"], message: "保固到期日不可早於購買日期。" });
   }
 });
-const imageSchema = z
+const imageUploadSchema = z
   .object({
     dataUrl: z.string().min(32).max(8_000_000),
     contentType: z.enum(["image/jpeg", "image/png", "image/webp"]),
-  })
-  .nullable()
-  .optional();
+  });
+const imageSchema = imageUploadSchema.nullable().optional();
+const imagesSchema = z.array(imageUploadSchema).min(1).max(8).optional();
 
 const filtersSchema = z.object({
   search: z.string().max(100).optional(),
@@ -91,6 +94,12 @@ async function uploadImage(
   return { imageKey: stored.key, imageUrl: null };
 }
 
+async function uploadImages(userId: number, images: z.infer<typeof imagesSchema>) {
+  if (!images?.length) return [];
+  const uploaded = await Promise.all(images.map(image => uploadImage(userId, image)));
+  return uploaded.flatMap(image => image.imageKey ? [image.imageKey] : []);
+}
+
 export const ledgerRouter = router({
   preferences: router({
     get: protectedProcedure.query(({ ctx }) => getLedgerPreferencesForUser(ctx.user.id)),
@@ -129,6 +138,21 @@ export const ledgerRouter = router({
         })),
       );
     }),
+    detail: protectedProcedure.input(z.object({ id: itemIdSchema })).query(async ({ ctx, input }) => {
+      const record = await getItemForUser(ctx.user.id, input.id);
+      if (!record) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品。" });
+      const storedPhotos = await getItemPhotosForUser(ctx.user.id, input.id);
+      const knownKeys = new Set(storedPhotos.map(photo => photo.imageKey));
+      const allPhotos = [
+        ...(record.item.imageKey && !knownKeys.has(record.item.imageKey) ? [{ id: 0, imageKey: record.item.imageKey, sortOrder: -1 }] : []),
+        ...storedPhotos,
+      ];
+      return {
+        ...record.item,
+        categoryName: record.categoryName,
+        photos: await Promise.all(allPhotos.map(async photo => ({ ...photo, imageUrl: await storageGetSignedUrl(photo.imageKey) }))),
+      };
+    }),
     stats: protectedProcedure.input(filtersSchema.optional()).query(({ ctx, input }) => getAssetStatsForUser(ctx.user.id, input ?? {})),
     dashboard: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
       const filters = input ?? {};
@@ -156,10 +180,11 @@ export const ledgerRouter = router({
       };
     }),
     create: protectedProcedure
-      .input(z.object({ values: itemValuesSchema, image: imageSchema }))
+      .input(z.object({ values: itemValuesSchema, image: imageSchema, images: imagesSchema }))
       .mutation(async ({ ctx, input }) => {
         await assertAccessibleCategory(ctx.user.id, input.values.categoryId);
-        const image = await uploadImage(ctx.user.id, input.image);
+        const imageKeys = await uploadImages(ctx.user.id, input.images);
+        const image = input.image && imageKeys.length === 0 ? await uploadImage(ctx.user.id, input.image) : { imageKey: imageKeys[0] ?? null, imageUrl: null };
         const id = await createItemForUser(ctx.user.id, {
           ...input.values,
           purchaseAmount: String(input.values.purchaseAmount),
@@ -168,6 +193,7 @@ export const ledgerRouter = router({
           note: input.values.note || null,
           ...image,
         });
+        if (imageKeys.length) await addItemPhotosForUser(ctx.user.id, id, imageKeys);
         return { id };
       }),
     update: protectedProcedure
@@ -185,6 +211,31 @@ export const ledgerRouter = router({
           note: input.values.note || null,
           ...imageUpdate,
         });
+        return { success: true };
+      }),
+    addPhotos: protectedProcedure
+      .input(z.object({ id: itemIdSchema, images: z.array(imageUploadSchema).min(1).max(8) }))
+      .mutation(async ({ ctx, input }) => {
+        const existing = await getItemForUser(ctx.user.id, input.id);
+        if (!existing) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品。" });
+        const imageKeys = await uploadImages(ctx.user.id, input.images);
+        const photos = await addItemPhotosForUser(ctx.user.id, input.id, imageKeys);
+        if (!existing.item.imageKey && imageKeys[0]) await updateItemForUser(ctx.user.id, input.id, { imageKey: imageKeys[0], imageUrl: null });
+        return { added: imageKeys.length, photos };
+      }),
+    removePhoto: protectedProcedure
+      .input(z.object({ itemId: itemIdSchema, photoId: itemIdSchema }))
+      .mutation(async ({ ctx, input }) => {
+        const existing = await getItemForUser(ctx.user.id, input.itemId);
+        if (!existing) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品。" });
+        const currentPhotos = await getItemPhotosForUser(ctx.user.id, input.itemId);
+        const target = currentPhotos.find(photo => photo.id === input.photoId);
+        if (!target) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此照片。" });
+        await deleteItemPhotoForUser(ctx.user.id, input.itemId, input.photoId);
+        if (target.imageKey === existing.item.imageKey) {
+          const remaining = await getItemPhotosForUser(ctx.user.id, input.itemId);
+          await updateItemForUser(ctx.user.id, input.itemId, { imageKey: remaining[0]?.imageKey ?? null, imageUrl: null });
+        }
         return { success: true };
       }),
     delete: protectedProcedure.input(z.object({ ids: z.array(itemIdSchema).min(1).max(250) })).mutation(async ({ ctx, input }) => {

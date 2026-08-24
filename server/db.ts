@@ -21,6 +21,7 @@ import {
   categories,
   exchangeRates,
   items,
+  itemPhotos,
   type InsertCategory,
   type InsertItem,
   type InsertUser,
@@ -315,6 +316,44 @@ export async function getItemForUser(userId: number, itemId: number, includeDele
     .where(and(...conditions))
     .limit(1);
   return result[0];
+}
+
+export async function getItemPhotosForUser(userId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db
+    .select()
+    .from(itemPhotos)
+    .where(and(eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId)))
+    .orderBy(asc(itemPhotos.sortOrder), asc(itemPhotos.id));
+}
+
+export async function getItemPhotoCountForUser(userId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const result = await db
+    .select({ total: count(itemPhotos.id) })
+    .from(itemPhotos)
+    .where(and(eq(itemPhotos.userId, userId), eq(itemPhotos.itemId, itemId)));
+  return result[0]?.total ?? 0;
+}
+
+export async function addItemPhotosForUser(userId: number, itemId: number, imageKeys: string[]) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const currentCount = await getItemPhotoCountForUser(userId, itemId);
+  if (currentCount + imageKeys.length > 8) throw new Error("每件物品最多可保存 8 張照片。");
+  if (imageKeys.length === 0) return [];
+  await db.insert(itemPhotos).values(imageKeys.map((imageKey, index) => ({ userId, itemId, imageKey, sortOrder: currentCount + index })));
+  return getItemPhotosForUser(userId, itemId);
+}
+
+export async function deleteItemPhotoForUser(userId: number, itemId: number, photoId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  await db
+    .delete(itemPhotos)
+    .where(and(eq(itemPhotos.id, photoId), eq(itemPhotos.itemId, itemId), eq(itemPhotos.userId, userId)));
 }
 
 export async function createItemForUser(userId: number, values: Omit<InsertItem, "userId">) {
