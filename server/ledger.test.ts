@@ -4,9 +4,6 @@ import type { TrpcContext } from "./_core/context";
 const dbMocks = vi.hoisted(() => ({
   getAccessibleCategory: vi.fn(),
   getItemForUser: vi.fn(),
-  getItemPhotosForUser: vi.fn(),
-  addItemPhotosForUser: vi.fn(),
-  deleteItemPhotoForUser: vi.fn(),
   createItemForUser: vi.fn(),
   updateItemForUser: vi.fn(),
   softDeleteItemsForUser: vi.fn(),
@@ -18,7 +15,6 @@ const dbMocks = vi.hoisted(() => ({
   listItemsForUser: vi.fn(),
 }));
 const financeMocks = vi.hoisted(() => ({ buildConvertedAssetSummary: vi.fn() }));
-const storageMocks = vi.hoisted(() => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
 
 vi.mock("./db", () => ({
   getCategoriesForUser: vi.fn(),
@@ -29,7 +25,7 @@ vi.mock("./db", () => ({
   ...dbMocks,
 }));
 vi.mock("./finance", () => financeMocks);
-vi.mock("./storage", () => storageMocks);
+vi.mock("./storage", () => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
 
 import { appRouter } from "./routers";
 
@@ -55,15 +51,11 @@ describe("ledger router", () => {
     vi.resetAllMocks();
     dbMocks.getAccessibleCategory.mockResolvedValue({ id: 1, name: "手錶" });
     dbMocks.getItemForUser.mockResolvedValue({ item: { id: 9, userId: 7 }, categoryName: "手錶" });
-    dbMocks.getItemPhotosForUser.mockResolvedValue([]);
-    dbMocks.addItemPhotosForUser.mockResolvedValue([]);
     dbMocks.createItemForUser.mockResolvedValue(9);
     dbMocks.getLedgerPreferencesForUser.mockResolvedValue({ preferredCurrency: "TWD", warrantyReminderDays: 30 });
     dbMocks.getWarrantyItemsForUser.mockResolvedValue([]);
     dbMocks.listItemsForUser.mockResolvedValue([]);
     financeMocks.buildConvertedAssetSummary.mockResolvedValue({ baseCurrency: "TWD", total: 2500.5, categories: [{ categoryId: 1, name: "手錶", total: 2500.5, count: 1 }], rates: [], unavailableCurrencies: [] });
-    storageMocks.storageGetSignedUrl.mockResolvedValue("https://signed.example.test/image.webp");
-    storageMocks.storagePut.mockResolvedValue({ key: "ledger/7/photo.webp", url: "/manus-storage/ledger/7/photo.webp" });
   });
 
   it("creates a valid item under the authenticated user and converts purchase dates safely", async () => {
@@ -121,17 +113,6 @@ describe("ledger router", () => {
     const caller = appRouter.createCaller(createContext(7));
     await caller.ledger.items.list({ warrantyStatus: "upcoming", warrantyWindowDays: 45 });
     expect(dbMocks.listItemsForUser).toHaveBeenCalledWith(7, expect.objectContaining({ warrantyStatus: "upcoming", warrantyWindowDays: 45 }));
-  });
-
-  it("scopes item detail and multiple private photo uploads to the authenticated owner", async () => {
-    const caller = appRouter.createCaller(createContext(7));
-    dbMocks.getItemPhotosForUser.mockResolvedValue([{ id: 4, itemId: 9, userId: 7, imageKey: "ledger/7/old.webp", sortOrder: 0 }]);
-    const detail = await caller.ledger.items.detail({ id: 9 });
-    expect(dbMocks.getItemForUser).toHaveBeenCalledWith(7, 9);
-    expect(dbMocks.getItemPhotosForUser).toHaveBeenCalledWith(7, 9);
-    expect(detail.photos[0]?.imageUrl).toBe("https://signed.example.test/image.webp");
-    await caller.ledger.items.addPhotos({ id: 9, images: [{ contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" }] });
-    expect(dbMocks.addItemPhotosForUser).toHaveBeenCalledWith(7, 9, ["ledger/7/photo.webp"]);
   });
 
   it("returns converted estimates and upcoming warranty records on the dashboard", async () => {

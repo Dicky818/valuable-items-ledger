@@ -29,13 +29,6 @@
       "when": 1787555366549,
       "tag": "0003_boring_mordo",
       "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "5",
-      "when": 1787563918075,
-      "tag": "0004_wild_the_fallen",
-      "breakpoints": true
     }
   ]
 }

@@ -7,16 +7,11 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import DashboardLayout from "./components/DashboardLayout";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
-import ItemDetail from "./pages/ItemDetail";
 
 const Ledger = lazy(() => import("./pages/Ledger"));
 
 function RecycleBin() {
   return <DashboardLayout><Suspense fallback={null}><Ledger mode="recycle" /></Suspense></DashboardLayout>;
-}
-
-function ItemDetailPage() {
-  return <DashboardLayout><ItemDetail /></DashboardLayout>;
 }
 
 function Router() {
@@ -25,7 +20,6 @@ function Router() {
     <Switch>
       <Route path={"/"} component={Home} />
       <Route path={"/recycle"} component={RecycleBin} />
-      <Route path={"/items/:id"} component={ItemDetailPage} />
       <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />

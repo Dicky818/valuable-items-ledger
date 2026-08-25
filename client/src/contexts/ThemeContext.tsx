@@ -1,9 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 
-import { resolveInitialTheme, toggleAppTheme, type AppTheme } from "@/lib/theme";
-
-type Theme = AppTheme;
-const STORAGE_KEY = "cherish-ledger-theme";
+type Theme = "light" | "dark";
 
 interface ThemeContextType {
   theme: Theme;
@@ -25,12 +22,9 @@ export function ThemeProvider({
   switchable = false,
 }: ThemeProviderProps) {
   const [theme, setTheme] = useState<Theme>(() => {
-    if (!switchable) return defaultTheme;
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      return resolveInitialTheme(stored, window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false, defaultTheme);
-    } catch {
-      // Storage may be blocked; the explicit default remains safe.
+    if (switchable) {
+      const stored = localStorage.getItem("theme");
+      return (stored as Theme) || defaultTheme;
     }
     return defaultTheme;
   });
@@ -43,22 +37,14 @@ export function ThemeProvider({
       root.classList.remove("dark");
     }
 
-    if (!switchable) return;
-    try { localStorage.setItem(STORAGE_KEY, theme); } catch { /* Storage is optional. */ }
+    if (switchable) {
+      localStorage.setItem("theme", theme);
+    }
   }, [theme, switchable]);
-
-  useEffect(() => {
-    if (!switchable) return;
-    const syncTheme = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY && (event.newValue === "light" || event.newValue === "dark")) setTheme(event.newValue);
-    };
-    window.addEventListener("storage", syncTheme);
-    return () => window.removeEventListener("storage", syncTheme);
-  }, [switchable]);
 
   const toggleTheme = switchable
     ? () => {
-        setTheme(toggleAppTheme);
+        setTheme(prev => (prev === "light" ? "dark" : "light"));
       }
     : undefined;
 

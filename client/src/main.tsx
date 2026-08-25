@@ -81,12 +81,5 @@ createRoot(document.getElementById("root")!).render(
 );
 
 if ("serviceWorker" in navigator) {
-  if (import.meta.env.PROD) {
-    window.addEventListener("load", () => { void navigator.serviceWorker.register("/sw.js"); });
-  } else {
-    void navigator.serviceWorker.getRegistrations().then(registrations => Promise.all(registrations.map(registration => registration.unregister())));
-    if ("caches" in window) {
-      void caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith("cherish-ledger-")).map(key => caches.delete(key))));
-    }
-  }
+  window.addEventListener("load", () => { void navigator.serviceWorker.register("/sw.js"); });
 }
