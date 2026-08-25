@@ -13,11 +13,12 @@ const dbMocks = vi.hoisted(() => ({
   updateLedgerPreferencesForUser: vi.fn(),
   getWarrantyItemsForUser: vi.fn(),
   listItemsForUser: vi.fn(),
+  getCategoriesForUser: vi.fn(),
 }));
 const financeMocks = vi.hoisted(() => ({ buildConvertedAssetSummary: vi.fn() }));
+const visionMocks = vi.hoisted(() => ({ analyzeItemPhoto: vi.fn() }));
 
 vi.mock("./db", () => ({
-  getCategoriesForUser: vi.fn(),
   createCategoryForUser: vi.fn(),
   deleteCategoryForUser: vi.fn(),
   updateCategoryForUser: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock("./db", () => ({
   ...dbMocks,
 }));
 vi.mock("./finance", () => financeMocks);
+vi.mock("./itemVision", () => visionMocks);
 vi.mock("./storage", () => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
 
 import { appRouter } from "./routers";
@@ -55,6 +57,7 @@ describe("ledger router", () => {
     dbMocks.getLedgerPreferencesForUser.mockResolvedValue({ preferredCurrency: "TWD", warrantyReminderDays: 30 });
     dbMocks.getWarrantyItemsForUser.mockResolvedValue([]);
     dbMocks.listItemsForUser.mockResolvedValue([]);
+    dbMocks.getCategoriesForUser.mockResolvedValue([{ id: 1, name: "手錶" }, { id: 2, name: "其他" }]);
     financeMocks.buildConvertedAssetSummary.mockResolvedValue({ baseCurrency: "TWD", total: 2500.5, categories: [{ categoryId: 1, name: "手錶", total: 2500.5, count: 1 }], rates: [], unavailableCurrencies: [] });
   });
 
@@ -63,6 +66,30 @@ describe("ledger router", () => {
     await expect(caller.ledger.items.create({ values: baseValues, image: null })).resolves.toEqual({ id: 9 });
     expect(dbMocks.getAccessibleCategory).toHaveBeenCalledWith(7, 1);
     expect(dbMocks.createItemForUser).toHaveBeenCalledWith(7, expect.objectContaining({ name: "Travel watch", purchaseAmount: "2500.5", purchaseDate: expect.any(Date), warrantyExpiryDate: null, imageKey: null, imageUrl: null }));
+  });
+
+  it("analyzes a compressed photo using only the authenticated user's category choices", async () => {
+    visionMocks.analyzeItemPhoto.mockResolvedValue({ name: "旅行手錶", categoryName: "手錶", brand: "Example", model: null, purchaseAmount: null, currency: null, purchaseDate: null, warrantyExpiryDate: null, note: "錶面可見", confidence: "medium", evidence: ["錶面文字"] });
+    const caller = appRouter.createCaller(createContext(7));
+    const result = await caller.ledger.items.analyzePhoto({ image: { contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" } });
+    expect(result.name).toBe("旅行手錶");
+    expect(dbMocks.getCategoriesForUser).toHaveBeenCalledWith(7);
+    expect(visionMocks.analyzeItemPhoto).toHaveBeenCalledWith(expect.objectContaining({ categoryNames: ["手錶", "其他"] }));
+  });
+
+  it("returns a controlled failure when photo analysis is unavailable without changing any item", async () => {
+    visionMocks.analyzeItemPhoto.mockRejectedValue(new Error("照片分析暫時不可用"));
+    const caller = appRouter.createCaller(createContext(7));
+    await expect(caller.ledger.items.analyzePhoto({ image: { contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" } })).rejects.toThrow("照片分析暫時不可用");
+    expect(dbMocks.createItemForUser).not.toHaveBeenCalled();
+  });
+
+  it("keeps photo analysis separate from creation so a manual override is the saved value", async () => {
+    visionMocks.analyzeItemPhoto.mockResolvedValue({ name: "可能是手錶", categoryName: "手錶", brand: null, model: null, purchaseAmount: null, currency: null, purchaseDate: null, warrantyExpiryDate: null, note: null, confidence: "low", evidence: ["圓形錶面"] });
+    const caller = appRouter.createCaller(createContext(7));
+    await caller.ledger.items.analyzePhoto({ image: { contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" } });
+    await caller.ledger.items.create({ values: { ...baseValues, name: "手動確認的旅行手錶", note: "手動更正備註" }, image: null });
+    expect(dbMocks.createItemForUser).toHaveBeenCalledWith(7, expect.objectContaining({ name: "手動確認的旅行手錶", note: "手動更正備註" }));
   });
 
   it("rejects invalid amount, future purchase date, mismatched image, and invalid warranty dates", async () => {

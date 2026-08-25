@@ -19,6 +19,7 @@ import {
   updateItemForUser,
 } from "../db";
 import { buildConvertedAssetSummary } from "../finance";
+import { analyzeItemPhoto } from "../itemVision";
 import { type InsertItem, itemStatusValues } from "../../drizzle/schema";
 import { storageGetSignedUrl, storagePut } from "../storage";
 import { protectedProcedure, router } from "../_core/trpc";
@@ -91,6 +92,17 @@ async function uploadImage(
   return { imageKey: stored.key, imageUrl: null };
 }
 
+function validateImageForAnalysis(image: z.infer<typeof imageSchema>) {
+  if (!image) throw badRequest("請先拍攝或選擇一張照片。");
+  const prefix = `data:${image.contentType};base64,`;
+  if (!image.dataUrl.startsWith(prefix)) throw badRequest("照片資料格式不正確。");
+  const buffer = Buffer.from(image.dataUrl.slice(prefix.length), "base64");
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    throw badRequest("壓縮後的照片大小須介於 1 byte 與 5 MB 之間。");
+  }
+  return image;
+}
+
 export const ledgerRouter = router({
   preferences: router({
     get: protectedProcedure.query(({ ctx }) => getLedgerPreferencesForUser(ctx.user.id)),
@@ -119,6 +131,16 @@ export const ledgerRouter = router({
     }),
   }),
   items: router({
+    analyzePhoto: protectedProcedure
+      .input(z.object({ image: imageSchema }))
+      .mutation(async ({ ctx, input }) => {
+        const image = validateImageForAnalysis(input.image);
+        const categories = await getCategoriesForUser(ctx.user.id);
+        return analyzeItemPhoto({
+          dataUrl: image.dataUrl,
+          categoryNames: categories.map(category => category.name),
+        });
+      }),
     list: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
       const records = await listItemsForUser(ctx.user.id, input ?? {});
       return Promise.all(

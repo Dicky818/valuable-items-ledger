@@ -106,8 +106,30 @@ export const exchangeRates = mysqlTable(
   ],
 );
 
+export const itemPhotos = mysqlTable(
+  "item_photos",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    itemId: int("itemId")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    userId: int("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    imageKey: text("imageKey").notNull(),
+    sortOrder: int("sortOrder").notNull().default(0),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [
+    index("item_photos_item_order_idx").on(table.itemId, table.sortOrder),
+    index("item_photos_owner_item_idx").on(table.userId, table.itemId),
+  ],
+);
+
 export type Category = typeof categories.$inferSelect;
 export type InsertCategory = typeof categories.$inferInsert;
 export type Item = typeof items.$inferSelect;
 export type InsertItem = typeof items.$inferInsert;
+export type ItemPhoto = typeof itemPhotos.$inferSelect;
+export type InsertItemPhoto = typeof itemPhotos.$inferInsert;
 export type ExchangeRate = typeof exchangeRates.$inferSelect;
