@@ -1,0 +1,1 @@
+ALTER TABLE `items` ADD `merchantName` varchar(120);

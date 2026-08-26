@@ -81,5 +81,19 @@ createRoot(document.getElementById("root")!).render(
 );
 
 if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => { void navigator.serviceWorker.register("/sw.js"); });
+  window.addEventListener("load", () => {
+    if (import.meta.env.PROD) {
+      void navigator.serviceWorker.register("/sw.js");
+      return;
+    }
+
+    // A previous production shell can otherwise serve stale Vite chunks to the
+    // preview host, mixing React runtimes and breaking the tRPC Provider.
+    void navigator.serviceWorker.getRegistrations().then(registrations =>
+      Promise.all(registrations.map(registration => registration.unregister()))
+    );
+    void caches.keys().then(keys =>
+      Promise.all(keys.filter(key => key.startsWith("cherish-ledger-")).map(key => caches.delete(key)))
+    );
+  });
 }

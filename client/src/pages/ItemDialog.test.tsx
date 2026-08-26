@@ -4,9 +4,45 @@ import React, { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ItemDialog } from "./Ledger";
 
-function DialogHarness({ onSaved }: { onSaved: (values: { name: string; note: string }) => void }) {
-  const [draft, setDraft] = useState({ name: "可能是手錶", purchaseAmount: "500", currency: "TWD", purchaseDate: "2026-08-25", warrantyExpiryDate: "", categoryId: "1", status: "owned" as "owned" | "sold" | "gifted" | "lost", note: "低信心建議" });
-  return <ItemDialog open onOpenChange={() => undefined} draft={draft} setDraft={setDraft} categories={[{ id: 1, name: "手錶" }]} editingItem={null} photo={{ dataUrl: "data:image/webp;base64,AAAA" }} setPhoto={() => undefined} isAnalyzing={false} removeExistingPhoto={false} setRemoveExistingPhoto={() => undefined} onPhotoChange={() => undefined} isSubmitting={false} onSubmit={event => { event.preventDefault(); onSaved({ name: draft.name, note: draft.note }); }} />;
+function DialogHarness({
+  onSaved,
+}: {
+  onSaved: (values: { name: string; merchantName: string; purchaseAmount: string; purchaseDate: string; note: string }) => void;
+}) {
+  const [draft, setDraft] = useState({
+    name: "可能是手錶",
+    merchantName: "收據建議商家",
+    purchaseAmount: "500",
+    currency: "TWD",
+    purchaseDate: "2026-08-25",
+    warrantyExpiryDate: "",
+    categoryId: "1",
+    status: "owned" as "owned" | "sold" | "gifted" | "lost",
+    note: "低信心建議",
+  });
+  return (
+    <ItemDialog
+      open
+      onOpenChange={() => undefined}
+      draft={draft}
+      setDraft={setDraft}
+      categories={[{ id: 1, name: "手錶" }]}
+      editingItem={null}
+      photo={{ dataUrl: "data:image/webp;base64,AAAA" }}
+      setPhoto={() => undefined}
+      isAnalyzing={false}
+      isAnalyzingReceipt={false}
+      removeExistingPhoto={false}
+      setRemoveExistingPhoto={() => undefined}
+      onPhotoChange={() => undefined}
+      onReceiptChange={() => undefined}
+      isSubmitting={false}
+      onSubmit={event => {
+        event.preventDefault();
+        onSaved({ name: draft.name, merchantName: draft.merchantName, purchaseAmount: draft.purchaseAmount, purchaseDate: draft.purchaseDate, note: draft.note });
+      }}
+    />
+  );
 }
 
 describe("ItemDialog manual confirmation", () => {
@@ -16,9 +52,21 @@ describe("ItemDialog manual confirmation", () => {
     render(<DialogHarness onSaved={onSaved} />);
     await user.clear(screen.getByLabelText("物品名稱"));
     await user.type(screen.getByLabelText("物品名稱"), "手動確認的旅行手錶");
+    await user.clear(screen.getByLabelText("商家名稱（選填）"));
+    await user.type(screen.getByLabelText("商家名稱（選填）"), "手動確認商家");
+    await user.clear(screen.getByLabelText("購買金額"));
+    await user.type(screen.getByLabelText("購買金額"), "1388");
+    await user.clear(screen.getByLabelText("購買日期"));
+    await user.type(screen.getByLabelText("購買日期"), "2025-01-10");
     await user.clear(screen.getByLabelText("備註"));
     await user.type(screen.getByLabelText("備註"), "手動修正備註");
     await user.click(screen.getByRole("button", { name: "加入帳本" }));
-    expect(onSaved).toHaveBeenCalledWith({ name: "手動確認的旅行手錶", note: "手動修正備註" });
+    expect(onSaved).toHaveBeenCalledWith({
+      name: "手動確認的旅行手錶",
+      merchantName: "手動確認商家",
+      purchaseAmount: "1388",
+      purchaseDate: "2025-01-10",
+      note: "手動修正備註",
+    });
   });
 });

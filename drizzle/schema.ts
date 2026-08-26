@@ -69,6 +69,7 @@ export const items = mysqlTable(
       .notNull()
       .references(() => categories.id),
     name: varchar("name", { length: 100 }).notNull(),
+    merchantName: varchar("merchantName", { length: 120 }),
     purchaseAmount: decimal("purchaseAmount", { precision: 12, scale: 2 }).notNull(),
     currency: varchar("currency", { length: 3 }).notNull().default("TWD"),
     purchaseDate: date("purchaseDate").notNull(),

@@ -17,6 +17,7 @@ const dbMocks = vi.hoisted(() => ({
 }));
 const financeMocks = vi.hoisted(() => ({ buildConvertedAssetSummary: vi.fn() }));
 const visionMocks = vi.hoisted(() => ({ analyzeItemPhoto: vi.fn() }));
+const receiptMocks = vi.hoisted(() => ({ analyzeReceipt: vi.fn() }));
 
 vi.mock("./db", () => ({
   createCategoryForUser: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("./db", () => ({
 }));
 vi.mock("./finance", () => financeMocks);
 vi.mock("./itemVision", () => visionMocks);
+vi.mock("./receiptVision", () => receiptMocks);
 vi.mock("./storage", () => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
 
 import { appRouter } from "./routers";
@@ -75,6 +77,15 @@ describe("ledger router", () => {
     expect(result.name).toBe("旅行手錶");
     expect(dbMocks.getCategoriesForUser).toHaveBeenCalledWith(7);
     expect(visionMocks.analyzeItemPhoto).toHaveBeenCalledWith(expect.objectContaining({ categoryNames: ["手錶", "其他"] }));
+  });
+
+  it("extracts structured receipt fields without creating an item", async () => {
+    receiptMocks.analyzeReceipt.mockResolvedValue({ merchantName: "範例商店", purchaseAmount: 1299, currency: "TWD", purchaseDate: "2025-01-10", confidence: "high", evidence: ["收據抬頭", "總計"] });
+    const caller = appRouter.createCaller(createContext(7));
+    const result = await caller.ledger.items.analyzeReceipt({ image: { contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" } });
+    expect(result).toMatchObject({ merchantName: "範例商店", purchaseAmount: 1299, purchaseDate: "2025-01-10" });
+    expect(receiptMocks.analyzeReceipt).toHaveBeenCalledWith(expect.objectContaining({ dataUrl: expect.stringContaining("data:image/webp") }));
+    expect(dbMocks.createItemForUser).not.toHaveBeenCalled();
   });
 
   it("returns a controlled failure when photo analysis is unavailable without changing any item", async () => {

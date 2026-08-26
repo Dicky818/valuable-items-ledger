@@ -20,6 +20,7 @@ import {
 } from "../db";
 import { buildConvertedAssetSummary } from "../finance";
 import { analyzeItemPhoto } from "../itemVision";
+import { analyzeReceipt } from "../receiptVision";
 import { type InsertItem, itemStatusValues } from "../../drizzle/schema";
 import { storageGetSignedUrl, storagePut } from "../storage";
 import { protectedProcedure, router } from "../_core/trpc";
@@ -32,6 +33,7 @@ const purchaseDateSchema = z
   .refine(value => new Date(`${value}T00:00:00`).getTime() <= Date.now(), "購買日期不可晚於今天");
 const itemValuesSchema = z.object({
   name: z.string().trim().min(1, "請輸入物品名稱").max(100, "名稱最多 100 字"),
+  merchantName: z.string().trim().max(120, "商家名稱最多 120 字").nullish(),
   purchaseAmount: z.coerce.number().positive("購買金額必須大於 0").max(9999999999.99),
   currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "請使用三位 ISO 幣別代碼").default("TWD"),
   purchaseDate: purchaseDateSchema,
@@ -141,6 +143,12 @@ export const ledgerRouter = router({
           categoryNames: categories.map(category => category.name),
         });
       }),
+    analyzeReceipt: protectedProcedure
+      .input(z.object({ image: imageSchema }))
+      .mutation(async ({ input }) => {
+        const image = validateImageForAnalysis(input.image);
+        return analyzeReceipt({ dataUrl: image.dataUrl });
+      }),
     list: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
       const records = await listItemsForUser(ctx.user.id, input ?? {});
       return Promise.all(
@@ -187,6 +195,7 @@ export const ledgerRouter = router({
           purchaseAmount: String(input.values.purchaseAmount),
           purchaseDate: new Date(`${input.values.purchaseDate}T00:00:00`),
           warrantyExpiryDate: input.values.warrantyExpiryDate ? new Date(`${input.values.warrantyExpiryDate}T00:00:00`) : null,
+          merchantName: input.values.merchantName || null,
           note: input.values.note || null,
           ...image,
         });
@@ -204,6 +213,7 @@ export const ledgerRouter = router({
           purchaseAmount: String(input.values.purchaseAmount),
           purchaseDate: new Date(`${input.values.purchaseDate}T00:00:00`),
           warrantyExpiryDate: input.values.warrantyExpiryDate ? new Date(`${input.values.warrantyExpiryDate}T00:00:00`) : null,
+          merchantName: input.values.merchantName || null,
           note: input.values.note || null,
           ...imageUpdate,
         });
@@ -240,6 +250,7 @@ export const ledgerRouter = router({
               purchaseAmount: String(row.purchaseAmount),
               purchaseDate: new Date(`${row.purchaseDate}T00:00:00`),
               warrantyExpiryDate: row.warrantyExpiryDate ? new Date(`${row.warrantyExpiryDate}T00:00:00`) : null,
+              merchantName: row.merchantName || null,
               note: row.note || null,
               imageKey: null,
               imageUrl: null,

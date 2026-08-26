@@ -7,6 +7,7 @@ export type OfflineItem = {
   clientId: string;
   values: {
     name: string;
+    merchantName?: string | null;
     purchaseAmount: number;
     currency: string;
     purchaseDate: string;

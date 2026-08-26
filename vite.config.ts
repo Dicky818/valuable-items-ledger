@@ -157,6 +157,10 @@ export default defineConfig({
   resolve: {
     dedupe: ["react", "react-dom", "@trpc/react-query", "@tanstack/react-query"],
     alias: {
+      react: path.resolve(import.meta.dirname, "node_modules/react"),
+      "react-dom": path.resolve(import.meta.dirname, "node_modules/react-dom"),
+      "react/jsx-runtime": path.resolve(import.meta.dirname, "node_modules/react/jsx-runtime.js"),
+      "react/jsx-dev-runtime": path.resolve(import.meta.dirname, "node_modules/react/jsx-dev-runtime.js"),
       "@": path.resolve(import.meta.dirname, "client", "src"),
       "@shared": path.resolve(import.meta.dirname, "shared"),
       "@assets": path.resolve(import.meta.dirname, "attached_assets"),
@@ -165,6 +169,7 @@ export default defineConfig({
   envDir: path.resolve(import.meta.dirname),
   optimizeDeps: {
     exclude: ["@trpc/server"],
+    include: ["react", "react-dom", "react/jsx-runtime", "@trpc/react-query", "@tanstack/react-query"],
   },
   root: path.resolve(import.meta.dirname, "client"),
   publicDir: path.resolve(import.meta.dirname, "client", "public"),
