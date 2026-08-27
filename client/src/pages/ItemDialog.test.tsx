@@ -1,8 +1,18 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { cleanup } from "@testing-library/react";
 import React, { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ItemDialog } from "./Ledger";
+
+class ResizeObserverMock {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+afterEach(cleanup);
 
 function DialogHarness({
   onSaved,
@@ -68,5 +78,53 @@ describe("ItemDialog manual confirmation", () => {
       purchaseDate: "2025-01-10",
       note: "手動修正備註",
     });
+  });
+
+  it("keeps prefilled receipt values visible and offers an explicit split-review action", async () => {
+    const onReviewReceiptItems = vi.fn();
+    const user = userEvent.setup();
+    const draft = {
+      name: "收據預填物品",
+      merchantName: "範例商店",
+      purchaseAmount: "1388",
+      currency: "HKD",
+      purchaseDate: "2026-08-24",
+      warrantyExpiryDate: "",
+      categoryId: "1",
+      status: "owned" as const,
+      note: "",
+    };
+    const view = render(
+      <ItemDialog
+        open
+        onOpenChange={() => undefined}
+        draft={draft}
+        setDraft={() => undefined}
+        categories={[{ id: 1, name: "3C" }]}
+        editingItem={null}
+        photo={null}
+        setPhoto={() => undefined}
+        isAnalyzing={false}
+        isAnalyzingReceipt={false}
+        receiptSelected
+        receiptLineCount={2}
+        saveReceipt={false}
+        setSaveReceipt={() => undefined}
+        removeExistingPhoto={false}
+        setRemoveExistingPhoto={() => undefined}
+        onPhotoChange={() => undefined}
+        onReceiptChange={() => undefined}
+        onReviewReceiptItems={onReviewReceiptItems}
+        onSubmit={event => event.preventDefault()}
+        isSubmitting={false}
+      />
+    );
+
+    expect(view.getByRole("status").textContent).toContain("已預填收據資料");
+    expect((view.getByLabelText("商家名稱（選填）") as HTMLInputElement).value).toBe("範例商店");
+    expect((view.getByLabelText("購買金額") as HTMLInputElement).value).toBe("1388");
+    expect((view.getByLabelText("購買日期") as HTMLInputElement).value).toBe("2026-08-24");
+    await user.click(view.getByRole("button", { name: "檢視並拆分 2 個品項" }));
+    expect(onReviewReceiptItems).toHaveBeenCalledOnce();
   });
 });

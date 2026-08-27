@@ -673,8 +673,6 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
           purchaseAmount: line.purchaseAmount === null ? "" : String(line.purchaseAmount),
           evidence: line.evidence,
         })));
-        setItemDialogOpen(false);
-        setReceiptPreviewOpen(true);
       }
       const confidenceLabel =
         outcome.suggestion.confidence === "high"
@@ -1539,12 +1537,14 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         isAnalyzing={analyzePhoto.isPending}
         isAnalyzingReceipt={analyzeReceipt.isPending}
         receiptSelected={!editingItem && Boolean(receipt)}
+        receiptLineCount={receiptLines.length}
         saveReceipt={saveReceipt}
         setSaveReceipt={setSaveReceipt}
         removeExistingPhoto={removeExistingPhoto}
         setRemoveExistingPhoto={setRemoveExistingPhoto}
         onPhotoChange={onPhotoChange}
         onReceiptChange={onReceiptChange}
+        onReviewReceiptItems={() => setReceiptPreviewOpen(true)}
         onSubmit={saveItem}
         isSubmitting={
           createItem.isPending ||
@@ -2133,12 +2133,14 @@ export function ItemDialog({
   isAnalyzing,
   isAnalyzingReceipt,
   receiptSelected = false,
+  receiptLineCount = 0,
   saveReceipt = false,
   setSaveReceipt,
   removeExistingPhoto,
   setRemoveExistingPhoto,
   onPhotoChange,
   onReceiptChange,
+  onReviewReceiptItems,
   onSubmit,
   isSubmitting,
 }: {
@@ -2153,12 +2155,14 @@ export function ItemDialog({
   isAnalyzing: boolean;
   isAnalyzingReceipt: boolean;
   receiptSelected?: boolean;
+  receiptLineCount?: number;
   saveReceipt?: boolean;
   setSaveReceipt?: (value: boolean) => void;
   removeExistingPhoto: boolean;
   setRemoveExistingPhoto: (value: boolean) => void;
   onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onReceiptChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onReviewReceiptItems?: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   isSubmitting: boolean;
 }) {
@@ -2389,6 +2393,16 @@ export function ItemDialog({
                     <br />僅您本人可在關聯物品中讀取；未勾選時，收據只用於本次預填。
                   </span>
                 </label>
+              )}
+              {receiptSelected && !isAnalyzingReceipt && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2.5 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100" role="status" aria-live="polite">
+                  <span><strong>已預填收據資料。</strong>請核對上方商家、金額、幣別與購買日期。</span>
+                  {receiptLineCount > 0 && onReviewReceiptItems && (
+                    <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg border-emerald-300 bg-background text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:text-emerald-200" onClick={onReviewReceiptItems}>
+                      檢視並拆分 {receiptLineCount} 個品項
+                    </Button>
+                  )}
+                </div>
               )}
               <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
                 辨識到多個品項時，下一步可逐項確認並拆分建立；無法清楚讀取的欄位會保持原值。
