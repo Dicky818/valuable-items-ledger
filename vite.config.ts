@@ -168,8 +168,9 @@ export default defineConfig({
   },
   envDir: path.resolve(import.meta.dirname),
   optimizeDeps: {
-    exclude: ["@trpc/server"],
-    include: ["react", "react-dom", "react/jsx-runtime", "@trpc/react-query", "@tanstack/react-query"],
+    // Keep tRPC and React Query in Vite's source module graph so their React
+    // import resolves through the aliases above instead of an isolated prebundle.
+    exclude: ["@trpc/server", "@trpc/react-query", "@tanstack/react-query"],
   },
   root: path.resolve(import.meta.dirname, "client"),
   publicDir: path.resolve(import.meta.dirname, "client", "public"),

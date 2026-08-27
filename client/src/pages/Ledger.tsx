@@ -84,6 +84,7 @@ type LedgerItem = {
   status: Status;
   note: string | null;
   imageUrl: string | null;
+  receiptDocumentId: number | null;
   deletedAt: Date | null;
 };
 
@@ -97,6 +98,17 @@ type ItemDraft = {
   categoryId: string;
   status: Status;
   note: string;
+};
+
+type ReceiptImage = {
+  dataUrl: string;
+  contentType: "image/jpeg" | "image/png" | "image/webp";
+};
+
+type ReceiptLineDraft = ItemDraft & {
+  clientId: string;
+  selected: boolean;
+  evidence: string[];
 };
 
 type ImportMapping = Record<
@@ -333,6 +345,11 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     dataUrl: string;
     contentType: "image/jpeg" | "image/png" | "image/webp";
   } | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptImage | null>(null);
+  const [saveReceipt, setSaveReceipt] = useState(false);
+  const [receiptLines, setReceiptLines] = useState<ReceiptLineDraft[]>([]);
+  const [receiptPreviewOpen, setReceiptPreviewOpen] = useState(false);
+  const [receiptProofItemId, setReceiptProofItemId] = useState<number | null>(null);
   const [removeExistingPhoto, setRemoveExistingPhoto] = useState(false);
   const [categoryName, setCategoryName] = useState("");
   const [bulkCategory, setBulkCategory] = useState("");
@@ -396,6 +413,7 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     retry: false,
   });
   const createItem = trpc.ledger.items.create.useMutation();
+  const createItemsFromReceipt = trpc.ledger.items.createFromReceipt.useMutation();
   const updateItem = trpc.ledger.items.update.useMutation();
   const deleteItem = trpc.ledger.items.delete.useMutation();
   const restoreItem = trpc.ledger.items.restore.useMutation();
@@ -406,6 +424,11 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
   const updatePreferences = trpc.ledger.preferences.update.useMutation();
   const analyzePhoto = trpc.ledger.items.analyzePhoto.useMutation();
   const analyzeReceipt = trpc.ledger.items.analyzeReceipt.useMutation();
+  const receiptProofQuery = trpc.ledger.items.receipt.get.useQuery(
+    { itemId: receiptProofItemId ?? 1 },
+    { enabled: receiptProofItemId !== null }
+  );
+  const removeReceiptProof = trpc.ledger.items.receipt.remove.useMutation();
   const categories = categoriesQuery.data ?? [];
 
   const refreshOffline = useCallback(async () => {
@@ -499,6 +522,7 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     status: pending.values.status,
     note: pending.values.note ?? null,
     imageUrl: pending.image?.dataUrl ?? null,
+    receiptDocumentId: null,
     deletedAt: null,
   }));
   const visibleItems = useMemo(() => {
@@ -541,6 +565,10 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     setEditingItem(null);
     setDraft(defaultDraft(String(categories[0]?.id ?? "")));
     setPhoto(null);
+    setReceipt(null);
+    setSaveReceipt(false);
+    setReceiptLines([]);
+    setReceiptPreviewOpen(false);
     setRemoveExistingPhoto(false);
     setItemDialogOpen(true);
   }
@@ -611,11 +639,12 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     }
   }
 
-  async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
+async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const receipt = await compressImage(file);
+      const nextReceipt = await compressImage(file);
+      setReceipt(nextReceipt);
       if (!isOnline) {
         toast.message("收據已拍攝，但離線時無法自動擷取。", {
           description: "恢復連線後可重新拍攝，或直接手動填寫。",
@@ -623,7 +652,7 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
         return;
       }
       const outcome = await prepareReceiptAutofill({
-        photo: receipt,
+        photo: nextReceipt,
         draft,
         analyze: image => analyzeReceipt.mutateAsync({ image }),
       });
@@ -634,6 +663,19 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
         return;
       }
       setDraft(outcome.draft);
+      const lineItems = outcome.suggestion.lineItems ?? [];
+      if (lineItems.length > 0) {
+        setReceiptLines(lineItems.map(line => ({
+          ...outcome.draft,
+          clientId: crypto.randomUUID(),
+          selected: true,
+          name: line.name,
+          purchaseAmount: line.purchaseAmount === null ? "" : String(line.purchaseAmount),
+          evidence: line.evidence,
+        })));
+        setItemDialogOpen(false);
+        setReceiptPreviewOpen(true);
+      }
       const confidenceLabel =
         outcome.suggestion.confidence === "high"
           ? "較高信心"
@@ -641,7 +683,7 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
             ? "中等信心"
             : "低信心";
       toast.success("已依收據預填資料", {
-        description: `${confidenceLabel}；請核對商家、總金額與日期後再儲存。`,
+        description: lineItems.length > 0 ? `辨識到 ${lineItems.length} 個明細品項；${confidenceLabel}，請逐項確認。` : `${confidenceLabel}；請核對商家、總金額與日期後再儲存。`,
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "收據處理失敗");
@@ -666,6 +708,12 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
       return;
     }
     try {
+      if (!editingItem && receipt && saveReceipt && !isOnline) {
+        toast.error("離線時無法私密保存收據", {
+          description: "請恢復連線後再建立附有購買憑證的物品。",
+        });
+        return;
+      }
       if (!isOnline && !editingItem) {
         await ledgerOfflineDb.pendingItems.add({
           clientId: crypto.randomUUID(),
@@ -684,8 +732,17 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
         });
         toast.success("物品已更新");
       } else {
-        await createItem.mutateAsync({ values, image: photo });
-        toast.success("已加入帳本");
+        if (receipt && saveReceipt) {
+          await createItemsFromReceipt.mutateAsync({
+            items: [values],
+            receipt,
+            saveReceipt: true,
+          });
+          toast.success("已加入帳本並私密保存購買憑證");
+        } else {
+          await createItem.mutateAsync({ values, image: photo });
+          toast.success("已加入帳本");
+        }
       }
       setItemDialogOpen(false);
       await utils.ledger.items.list.invalidate();
@@ -693,6 +750,62 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "儲存失敗，請再試一次。"
+      );
+    }
+  }
+
+  async function saveReceiptLines() {
+    const selectedLines = receiptLines.filter(line => line.selected);
+    if (!selectedLines.length) {
+      toast.error("請至少選擇一個明細品項。");
+      return;
+    }
+    if (!isOnline) {
+      toast.error("離線時無法分析或拆分收據。", {
+        description: "請恢復連線後再建立多件物品。",
+      });
+      return;
+    }
+    const invalid = selectedLines.find(
+      line =>
+        !line.name.trim() ||
+        !line.categoryId ||
+        !Number.isFinite(Number(line.purchaseAmount)) ||
+        Number(line.purchaseAmount) <= 0
+    );
+    if (invalid) {
+      toast.error("請為每個選取品項填寫名稱、有效金額與分類。");
+      return;
+    }
+    try {
+      const result = await createItemsFromReceipt.mutateAsync({
+        items: selectedLines.map(
+          ({ clientId: _clientId, selected: _selected, evidence: _evidence, ...line }) => ({
+            ...line,
+            merchantName: line.merchantName || null,
+            purchaseAmount: Number(line.purchaseAmount),
+            categoryId: Number(line.categoryId),
+            warrantyExpiryDate: line.warrantyExpiryDate || null,
+            note: line.note || null,
+          })
+        ),
+        receipt: saveReceipt ? receipt : null,
+        saveReceipt,
+      });
+      setReceiptPreviewOpen(false);
+      setReceiptLines([]);
+      setReceipt(null);
+      setSaveReceipt(false);
+      await utils.ledger.items.list.invalidate();
+      await utils.ledger.items.dashboard.invalidate();
+      toast.success(
+        `已建立 ${result.created} 件物品${result.receiptSaved ? "，並私密保存購買憑證" : ""}`
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "無法建立收據明細品項，請再試一次。"
       );
     }
   }
@@ -1372,6 +1485,17 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
+                            {item.receiptDocumentId && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 rounded-lg text-[#8d661f] hover:text-[#6b4e17] dark:text-amber-300"
+                                onClick={() => setReceiptProofItemId(item.id)}
+                                aria-label={`查看 ${item.name} 的購買憑證`}
+                              >
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -1414,12 +1538,56 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
         setPhoto={setPhoto}
         isAnalyzing={analyzePhoto.isPending}
         isAnalyzingReceipt={analyzeReceipt.isPending}
+        receiptSelected={!editingItem && Boolean(receipt)}
+        saveReceipt={saveReceipt}
+        setSaveReceipt={setSaveReceipt}
         removeExistingPhoto={removeExistingPhoto}
         setRemoveExistingPhoto={setRemoveExistingPhoto}
         onPhotoChange={onPhotoChange}
         onReceiptChange={onReceiptChange}
         onSubmit={saveItem}
-        isSubmitting={createItem.isPending || updateItem.isPending}
+        isSubmitting={
+          createItem.isPending ||
+          updateItem.isPending ||
+          createItemsFromReceipt.isPending
+        }
+      />
+      <ReceiptSplitDialog
+        open={receiptPreviewOpen}
+        onOpenChange={open => {
+          setReceiptPreviewOpen(open);
+          if (!open) setItemDialogOpen(true);
+        }}
+        lines={receiptLines}
+        setLines={setReceiptLines}
+        categories={categories}
+        receiptSelected={Boolean(receipt)}
+        saveReceipt={saveReceipt}
+        setSaveReceipt={setSaveReceipt}
+        onCreate={() => void saveReceiptLines()}
+        isCreating={createItemsFromReceipt.isPending}
+      />
+      <ReceiptProofDialog
+        open={receiptProofItemId !== null}
+        onOpenChange={open => {
+          if (!open) setReceiptProofItemId(null);
+        }}
+        proof={receiptProofQuery.data}
+        isLoading={receiptProofQuery.isLoading}
+        onRemove={async () => {
+          if (receiptProofItemId === null) return;
+          try {
+            await removeReceiptProof.mutateAsync({ itemId: receiptProofItemId });
+            await utils.ledger.items.list.invalidate();
+            setReceiptProofItemId(null);
+            toast.success("已移除購買憑證的帳本關聯");
+          } catch (error) {
+            toast.error(
+              error instanceof Error ? error.message : "無法移除購買憑證。"
+            );
+          }
+        }}
+        isRemoving={removeReceiptProof.isPending}
       />
       <CategoryDialog
         open={categoryDialogOpen}
@@ -1964,6 +2132,9 @@ export function ItemDialog({
   setPhoto,
   isAnalyzing,
   isAnalyzingReceipt,
+  receiptSelected = false,
+  saveReceipt = false,
+  setSaveReceipt,
   removeExistingPhoto,
   setRemoveExistingPhoto,
   onPhotoChange,
@@ -1981,6 +2152,9 @@ export function ItemDialog({
   setPhoto: (photo: null) => void;
   isAnalyzing: boolean;
   isAnalyzingReceipt: boolean;
+  receiptSelected?: boolean;
+  saveReceipt?: boolean;
+  setSaveReceipt?: (value: boolean) => void;
   removeExistingPhoto: boolean;
   setRemoveExistingPhoto: (value: boolean) => void;
   onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -2184,11 +2358,11 @@ export function ItemDialog({
             )}
             <div className="mt-4">
               <Label className="text-xs text-muted-foreground">
-                收據（選填，僅用於預填）
+                收據（選填，可預填或拆分品項）
               </Label>
               <label className="mt-2 flex h-16 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed text-sm text-muted-foreground hover:border-[#b2772f] hover:text-[#8d661f]">
                 <FileText className="h-4 w-4" />
-                拍攝或選擇收據，擷取商家、總金額與日期
+                拍攝或選擇收據，擷取商家、總額與明細品項
                 <input
                   className="sr-only"
                   type="file"
@@ -2200,11 +2374,24 @@ export function ItemDialog({
               {isAnalyzingReceipt && (
                 <div className="mt-2 flex items-center gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  正在讀取收據的商家、總金額與日期…
+                  正在讀取收據的商家、總額與明細品項…
                 </div>
               )}
+              {receiptSelected && !editingItem && setSaveReceipt && (
+                <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-[#d7c39c] bg-amber-50/70 px-3 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/20 dark:text-amber-100">
+                  <Checkbox
+                    checked={saveReceipt}
+                    onCheckedChange={value => setSaveReceipt(Boolean(value))}
+                    aria-label="私密保存收據作為購買憑證"
+                  />
+                  <span>
+                    <strong>私密保存這張收據作為購買憑證</strong>
+                    <br />僅您本人可在關聯物品中讀取；未勾選時，收據只用於本次預填。
+                  </span>
+                </label>
+              )}
               <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
-                收據只用於此次擷取，不會自動附加為物品照片；無法清楚讀取的欄位會保持原值。
+                辨識到多個品項時，下一步可逐項確認並拆分建立；無法清楚讀取的欄位會保持原值。
               </p>
             </div>
             <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
@@ -2231,6 +2418,144 @@ export function ItemDialog({
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ReceiptSplitDialog({
+  open,
+  onOpenChange,
+  lines,
+  setLines,
+  categories,
+  receiptSelected,
+  saveReceipt,
+  setSaveReceipt,
+  onCreate,
+  isCreating,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  lines: ReceiptLineDraft[];
+  setLines: React.Dispatch<React.SetStateAction<ReceiptLineDraft[]>>;
+  categories: { id: number; name: string }[];
+  receiptSelected: boolean;
+  saveReceipt: boolean;
+  setSaveReceipt: (value: boolean) => void;
+  onCreate: () => void;
+  isCreating: boolean;
+}) {
+  const selectedLines = lines.filter(line => line.selected);
+  const invalidCount = selectedLines.filter(
+    line =>
+      !line.name.trim() ||
+      !line.categoryId ||
+      !Number.isFinite(Number(line.purchaseAmount)) ||
+      Number(line.purchaseAmount) <= 0
+  ).length;
+  const updateLine = (clientId: string, patch: Partial<ReceiptLineDraft>) => {
+    setLines(current => current.map(line => (line.clientId === clientId ? { ...line, ...patch } : line)));
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto rounded-2xl sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>確認收據明細</DialogTitle>
+          <DialogDescription>
+            請選擇要建立的品項並核對名稱、金額與分類。系統只會建立已選取且資料有效的物品。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          {lines.map((line, index) => (
+            <article key={line.clientId} className={`rounded-2xl border p-3 ${line.selected ? "border-[#8db8ae] bg-[#f5faf8] dark:border-emerald-800 dark:bg-emerald-950/20" : "opacity-60"}`}>
+              <div className="flex items-start gap-3">
+                <Checkbox
+                  checked={line.selected}
+                  onCheckedChange={value => updateLine(line.clientId, { selected: Boolean(value) })}
+                  aria-label={`選擇第 ${index + 1} 個收據品項`}
+                />
+                <div className="min-w-0 flex-1 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground">品項 {index + 1}</p>
+                    {line.evidence.length > 0 && <p className="truncate text-[11px] text-muted-foreground">收據文字：{line.evidence.join("、")}</p>}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-[1fr_9rem_10rem]">
+                    <Field label="物品名稱">
+                      <Input disabled={!line.selected} value={line.name} maxLength={100} onChange={event => updateLine(line.clientId, { name: event.target.value })} />
+                    </Field>
+                    <Field label="購買金額">
+                      <Input disabled={!line.selected} value={line.purchaseAmount} type="number" min="0.01" step="0.01" inputMode="decimal" onChange={event => updateLine(line.clientId, { purchaseAmount: event.target.value })} />
+                    </Field>
+                    <Field label="分類">
+                      <Select disabled={!line.selected} value={line.categoryId || "__unset"} onValueChange={value => updateLine(line.clientId, { categoryId: value === "__unset" ? "" : value })}>
+                        <SelectTrigger><SelectValue placeholder="選擇分類" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__unset">選擇分類</SelectItem>
+                          {categories.map(category => <SelectItem key={category.id} value={String(category.id)}>{category.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+                </div>
+              </div>
+            </article>
+          ))}
+          {receiptSelected && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-[#d7c39c] bg-amber-50/70 px-3 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/20 dark:text-amber-100">
+              <Checkbox checked={saveReceipt} onCheckedChange={value => setSaveReceipt(Boolean(value))} aria-label="私密保存收據作為購買憑證" />
+              <span><strong>私密保存這張收據作為購買憑證</strong><br />關聯至本次建立的所有物品，且只有您可查看。</span>
+            </label>
+          )}
+          <p className="text-xs text-muted-foreground">已選取 {selectedLines.length} / {lines.length} 項{invalidCount ? `；其中 ${invalidCount} 項尚未填妥` : ""}</p>
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>返回單件表單</Button>
+          <Button type="button" className="rounded-xl bg-[#166458] hover:bg-[#104c43]" onClick={onCreate} disabled={isCreating || selectedLines.length === 0 || invalidCount > 0}>
+            {isCreating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}建立 {selectedLines.length} 件物品
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReceiptProofDialog({
+  open,
+  onOpenChange,
+  proof,
+  isLoading,
+  onRemove,
+  isRemoving,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  proof?: { id: number; contentType: string; url: string };
+  isLoading: boolean;
+  onRemove: () => void;
+  isRemoving: boolean;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto rounded-2xl sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-[#8d661f]" />私密購買憑證</DialogTitle>
+          <DialogDescription>這份收據只會透過您的帳戶簽發短效讀取連結，不會公開在資產清單中。</DialogDescription>
+        </DialogHeader>
+        {isLoading ? (
+          <div className="flex h-64 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-[#8d661f]" /></div>
+        ) : proof ? (
+          <div className="space-y-3">
+            <img src={proof.url} alt="私密購買憑證" className="max-h-[58vh] w-full rounded-xl border object-contain" />
+            <a href={proof.url} target="_blank" rel="noreferrer" className="inline-flex text-sm font-medium text-[#166458] hover:underline">在新分頁開啟憑證</a>
+          </div>
+        ) : (
+          <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">找不到這份購買憑證，可能已被移除。</p>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>關閉</Button>
+          {proof && <Button type="button" variant="outline" className="border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground" disabled={isRemoving} onClick={onRemove}>{isRemoving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}移除憑證</Button>}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

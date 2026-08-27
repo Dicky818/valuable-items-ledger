@@ -58,6 +58,20 @@ export const categories = mysqlTable(
   ],
 );
 
+export const receiptDocuments = mysqlTable(
+  "receipt_documents",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fileKey: text("fileKey").notNull(),
+    contentType: varchar("contentType", { length: 64 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [index("receipt_documents_owner_idx").on(table.userId)],
+);
+
 export const items = mysqlTable(
   "items",
   {
@@ -78,6 +92,7 @@ export const items = mysqlTable(
     note: text("note"),
     imageKey: text("imageKey"),
     imageUrl: text("imageUrl"),
+    receiptDocumentId: int("receiptDocumentId").references(() => receiptDocuments.id, { onDelete: "set null" }),
     deletedAt: timestamp("deletedAt"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -133,4 +148,6 @@ export type Item = typeof items.$inferSelect;
 export type InsertItem = typeof items.$inferInsert;
 export type ItemPhoto = typeof itemPhotos.$inferSelect;
 export type InsertItemPhoto = typeof itemPhotos.$inferInsert;
+export type ReceiptDocument = typeof receiptDocuments.$inferSelect;
+export type InsertReceiptDocument = typeof receiptDocuments.$inferInsert;
 export type ExchangeRate = typeof exchangeRates.$inferSelect;

@@ -5,6 +5,7 @@ export type ReceiptSuggestion = {
   purchaseAmount: number | null;
   currency: string | null;
   purchaseDate: string | null;
+  lineItems?: { name: string; quantity: number; purchaseAmount: number | null; evidence: string[] }[];
   confidence: "high" | "medium" | "low";
   evidence: string[];
 };

@@ -21,6 +21,7 @@ import {
   categories,
   exchangeRates,
   items,
+  receiptDocuments,
   type InsertCategory,
   type InsertItem,
   type InsertUser,
@@ -322,6 +323,53 @@ export async function createItemForUser(userId: number, values: Omit<InsertItem,
   if (!db) throw new Error("Database unavailable");
   const result = await db.insert(items).values({ ...values, userId });
   return result[0].insertId;
+}
+
+export async function createItemsFromReceiptForUser(
+  userId: number,
+  values: Omit<InsertItem, "userId" | "receiptDocumentId">[],
+  receipt?: { fileKey: string; contentType: string },
+) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db.transaction(async tx => {
+    let receiptDocumentId: number | null = null;
+    if (receipt) {
+      const inserted = await tx.insert(receiptDocuments).values({ userId, ...receipt });
+      receiptDocumentId = inserted[0].insertId;
+    }
+    const ids: number[] = [];
+    for (const row of values) {
+      const inserted = await tx.insert(items).values({ ...row, userId, receiptDocumentId });
+      ids.push(inserted[0].insertId);
+    }
+    return { ids, receiptDocumentId };
+  });
+}
+
+export async function getReceiptDocumentForItemForUser(userId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const result = await db
+    .select({ document: receiptDocuments, itemId: items.id })
+    .from(items)
+    .innerJoin(receiptDocuments, eq(items.receiptDocumentId, receiptDocuments.id))
+    .where(and(eq(items.userId, userId), eq(items.id, itemId), eq(receiptDocuments.userId, userId)))
+    .limit(1);
+  return result[0]?.document;
+}
+
+export async function removeReceiptDocumentFromItemForUser(userId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const document = await getReceiptDocumentForItemForUser(userId, itemId);
+  if (!document) return false;
+  await db.update(items).set({ receiptDocumentId: null }).where(and(eq(items.id, itemId), eq(items.userId, userId)));
+  const references = await db.select({ id: items.id }).from(items).where(and(eq(items.userId, userId), eq(items.receiptDocumentId, document.id))).limit(1);
+  if (references.length === 0) {
+    await db.delete(receiptDocuments).where(and(eq(receiptDocuments.id, document.id), eq(receiptDocuments.userId, userId)));
+  }
+  return true;
 }
 
 export async function updateItemForUser(userId: number, itemId: number, values: Partial<Omit<InsertItem, "userId">>) {

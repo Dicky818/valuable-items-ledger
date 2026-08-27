@@ -5,6 +5,9 @@ const dbMocks = vi.hoisted(() => ({
   getAccessibleCategory: vi.fn(),
   getItemForUser: vi.fn(),
   createItemForUser: vi.fn(),
+  createItemsFromReceiptForUser: vi.fn(),
+  getReceiptDocumentForItemForUser: vi.fn(),
+  removeReceiptDocumentFromItemForUser: vi.fn(),
   updateItemForUser: vi.fn(),
   softDeleteItemsForUser: vi.fn(),
   restoreItemsForUser: vi.fn(),
@@ -18,6 +21,7 @@ const dbMocks = vi.hoisted(() => ({
 const financeMocks = vi.hoisted(() => ({ buildConvertedAssetSummary: vi.fn() }));
 const visionMocks = vi.hoisted(() => ({ analyzeItemPhoto: vi.fn() }));
 const receiptMocks = vi.hoisted(() => ({ analyzeReceipt: vi.fn() }));
+const storageMocks = vi.hoisted(() => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
 
 vi.mock("./db", () => ({
   createCategoryForUser: vi.fn(),
@@ -29,7 +33,7 @@ vi.mock("./db", () => ({
 vi.mock("./finance", () => financeMocks);
 vi.mock("./itemVision", () => visionMocks);
 vi.mock("./receiptVision", () => receiptMocks);
-vi.mock("./storage", () => ({ storageGetSignedUrl: vi.fn(), storagePut: vi.fn() }));
+vi.mock("./storage", () => storageMocks);
 
 import { appRouter } from "./routers";
 
@@ -56,6 +60,11 @@ describe("ledger router", () => {
     dbMocks.getAccessibleCategory.mockResolvedValue({ id: 1, name: "手錶" });
     dbMocks.getItemForUser.mockResolvedValue({ item: { id: 9, userId: 7 }, categoryName: "手錶" });
     dbMocks.createItemForUser.mockResolvedValue(9);
+    dbMocks.createItemsFromReceiptForUser.mockResolvedValue({ ids: [11, 12], receiptDocumentId: 3 });
+    dbMocks.getReceiptDocumentForItemForUser.mockResolvedValue({ id: 3, userId: 7, fileKey: "ledger/7/receipts/proof.webp", contentType: "image/webp" });
+    dbMocks.removeReceiptDocumentFromItemForUser.mockResolvedValue(true);
+    storageMocks.storagePut.mockResolvedValue({ key: "ledger/7/receipts/proof.webp" });
+    storageMocks.storageGetSignedUrl.mockResolvedValue("https://signed.example/proof.webp");
     dbMocks.getLedgerPreferencesForUser.mockResolvedValue({ preferredCurrency: "TWD", warrantyReminderDays: 30 });
     dbMocks.getWarrantyItemsForUser.mockResolvedValue([]);
     dbMocks.listItemsForUser.mockResolvedValue([]);
@@ -80,12 +89,30 @@ describe("ledger router", () => {
   });
 
   it("extracts structured receipt fields without creating an item", async () => {
-    receiptMocks.analyzeReceipt.mockResolvedValue({ merchantName: "範例商店", purchaseAmount: 1299, currency: "TWD", purchaseDate: "2025-01-10", confidence: "high", evidence: ["收據抬頭", "總計"] });
+    receiptMocks.analyzeReceipt.mockResolvedValue({ merchantName: "範例商店", purchaseAmount: 1299, currency: "TWD", purchaseDate: "2025-01-10", lineItems: [{ name: "收據明細品項", quantity: 1, purchaseAmount: 1299, evidence: ["商品列"] }], confidence: "high", evidence: ["收據抬頭", "總計"] });
     const caller = appRouter.createCaller(createContext(7));
     const result = await caller.ledger.items.analyzeReceipt({ image: { contentType: "image/webp", dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" } });
     expect(result).toMatchObject({ merchantName: "範例商店", purchaseAmount: 1299, purchaseDate: "2025-01-10" });
     expect(receiptMocks.analyzeReceipt).toHaveBeenCalledWith(expect.objectContaining({ dataUrl: expect.stringContaining("data:image/webp") }));
     expect(dbMocks.createItemForUser).not.toHaveBeenCalled();
+  });
+
+  it("creates only confirmed receipt lines and stores one private proof when explicitly requested", async () => {
+    const caller = appRouter.createCaller(createContext(7));
+    const receipt = { contentType: "image/webp" as const, dataUrl: "data:image/webp;base64,AAAAAAAAAAAAAAAAAAAAAAAA" };
+    await expect(caller.ledger.items.createFromReceipt({ items: [baseValues, { ...baseValues, name: "Second item", purchaseAmount: 1200 }], receipt, saveReceipt: true })).resolves.toEqual({ created: 2, ids: [11, 12], receiptSaved: true });
+    expect(storageMocks.storagePut).toHaveBeenCalledWith(expect.stringContaining("ledger/7/receipts/"), expect.any(Buffer), "image/webp");
+    expect(dbMocks.createItemsFromReceiptForUser).toHaveBeenCalledWith(7, [expect.objectContaining({ name: "Travel watch", imageKey: null }), expect.objectContaining({ name: "Second item", imageKey: null })], { fileKey: "ledger/7/receipts/proof.webp", contentType: "image/webp" });
+  });
+
+  it("does not save a proof without explicit consent and restricts proof access to the authenticated owner", async () => {
+    const caller = appRouter.createCaller(createContext(7));
+    await caller.ledger.items.createFromReceipt({ items: [baseValues], receipt: null, saveReceipt: false });
+    expect(storageMocks.storagePut).not.toHaveBeenCalled();
+    await expect(caller.ledger.items.receipt.get({ itemId: 9 })).resolves.toEqual({ id: 3, contentType: "image/webp", url: "https://signed.example/proof.webp" });
+    expect(dbMocks.getReceiptDocumentForItemForUser).toHaveBeenCalledWith(7, 9);
+    await expect(caller.ledger.items.receipt.remove({ itemId: 9 })).resolves.toEqual({ success: true });
+    expect(dbMocks.removeReceiptDocumentFromItemForUser).toHaveBeenCalledWith(7, 9);
   });
 
   it("returns a controlled failure when photo analysis is unavailable without changing any item", async () => {

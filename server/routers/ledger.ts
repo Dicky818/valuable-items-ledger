@@ -4,15 +4,18 @@ import {
   bulkUpdateItemsForUser,
   createCategoryForUser,
   createItemForUser,
+  createItemsFromReceiptForUser,
   deleteCategoryForUser,
   getAccessibleCategory,
   getAssetStatsForUser,
   getCategoriesForUser,
   getItemForUser,
   getLedgerPreferencesForUser,
+  getReceiptDocumentForItemForUser,
   getWarrantyItemsForUser,
   listItemsForUser,
   restoreItemsForUser,
+  removeReceiptDocumentFromItemForUser,
   softDeleteItemsForUser,
   updateCategoryForUser,
   updateLedgerPreferencesForUser,
@@ -105,6 +108,28 @@ function validateImageForAnalysis(image: z.infer<typeof imageSchema>) {
   return image;
 }
 
+async function uploadReceiptProof(userId: number, receipt: z.infer<typeof imageSchema>) {
+  const image = validateImageForAnalysis(receipt);
+  const prefix = `data:${image.contentType};base64,`;
+  const buffer = Buffer.from(image.dataUrl.slice(prefix.length), "base64");
+  const extension = image.contentType === "image/png" ? "png" : image.contentType === "image/jpeg" ? "jpg" : "webp";
+  const stored = await storagePut(`ledger/${userId}/receipts/${crypto.randomUUID()}.${extension}`, buffer, image.contentType);
+  return { fileKey: stored.key, contentType: image.contentType };
+}
+
+function toInsertItem(values: z.infer<typeof itemValuesSchema>): Omit<InsertItem, "userId" | "receiptDocumentId"> {
+  return {
+    ...values,
+    purchaseAmount: String(values.purchaseAmount),
+    purchaseDate: new Date(`${values.purchaseDate}T00:00:00`),
+    warrantyExpiryDate: values.warrantyExpiryDate ? new Date(`${values.warrantyExpiryDate}T00:00:00`) : null,
+    merchantName: values.merchantName || null,
+    note: values.note || null,
+    imageKey: null,
+    imageUrl: null,
+  };
+}
+
 export const ledgerRouter = router({
   preferences: router({
     get: protectedProcedure.query(({ ctx }) => getLedgerPreferencesForUser(ctx.user.id)),
@@ -149,6 +174,27 @@ export const ledgerRouter = router({
         const image = validateImageForAnalysis(input.image);
         return analyzeReceipt({ dataUrl: image.dataUrl });
       }),
+    createFromReceipt: protectedProcedure
+      .input(z.object({ items: z.array(itemValuesSchema).min(1).max(20), receipt: imageSchema, saveReceipt: z.boolean().default(false) }))
+      .mutation(async ({ ctx, input }) => {
+        if (input.saveReceipt && !input.receipt) throw badRequest("若要私密保存收據，請先拍攝或選擇一張收據。");
+        for (const item of input.items) await assertAccessibleCategory(ctx.user.id, item.categoryId);
+        const receipt = input.saveReceipt ? await uploadReceiptProof(ctx.user.id, input.receipt) : undefined;
+        const created = await createItemsFromReceiptForUser(ctx.user.id, input.items.map(toInsertItem), receipt);
+        return { created: created.ids.length, ids: created.ids, receiptSaved: Boolean(created.receiptDocumentId) };
+      }),
+    receipt: router({
+      get: protectedProcedure.input(z.object({ itemId: itemIdSchema })).query(async ({ ctx, input }) => {
+        const document = await getReceiptDocumentForItemForUser(ctx.user.id, input.itemId);
+        if (!document) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品的購買憑證。" });
+        return { id: document.id, contentType: document.contentType, url: await storageGetSignedUrl(document.fileKey) };
+      }),
+      remove: protectedProcedure.input(z.object({ itemId: itemIdSchema })).mutation(async ({ ctx, input }) => {
+        const removed = await removeReceiptDocumentFromItemForUser(ctx.user.id, input.itemId);
+        if (!removed) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品的購買憑證。" });
+        return { success: true };
+      }),
+    }),
     list: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
       const records = await listItemsForUser(ctx.user.id, input ?? {});
       return Promise.all(
