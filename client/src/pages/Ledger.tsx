@@ -270,43 +270,73 @@ function compactTotals(items: LedgerItem[], ownedOnly: boolean) {
   }));
 }
 
+async function loadImageForCanvas(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  dispose: () => void;
+}> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    return { source: bitmap, width: bitmap.width, height: bitmap.height, dispose: () => bitmap.close() };
+  } catch {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error("無法讀取這張圖片。"));
+        image.src = objectUrl;
+      });
+      if (!image.naturalWidth || !image.naturalHeight) throw new Error("無法讀取這張圖片。");
+      return {
+        source: image,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        dispose: () => URL.revokeObjectURL(objectUrl),
+      };
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+      throw new Error("無法讀取這張圖片。請改用 JPEG、PNG，或使用 iPhone 重新拍攝後再試一次。");
+    }
+  }
+}
+
 async function compressImage(file: File) {
   if (!isSupportedImageSource(file)) throw new Error("請選擇 JPEG、PNG、WebP 或 iPhone HEIC／HEIF 圖片檔案。");
-  let bitmap: ImageBitmap;
+  const image = await loadImageForCanvas(file);
   try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("無法讀取這張圖片。請改用 JPEG、PNG，或使用 iPhone 重新拍攝後再試一次。");
+    const longest = Math.max(image.width, image.height);
+    const scale = Math.min(1, 1600 / longest);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.width * scale);
+    canvas.height = Math.round(image.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("無法處理圖片。");
+    context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>(resolve =>
+      canvas.toBlob(resolve, "image/webp", 0.84)
+    );
+    if (!blob) throw new Error("無法壓縮圖片。");
+    if (blob.size > 5 * 1024 * 1024)
+      throw new Error("壓縮後照片仍超過 5 MB，請換一張較小的圖片。");
+    return new Promise<{ dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" }>(
+      (resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            resolve(normalizedCanvasImage(blob, String(reader.result)));
+          } catch (error) {
+            reject(error);
+          }
+        };
+        reader.onerror = () => reject(new Error("無法讀取壓縮後圖片。"));
+        reader.readAsDataURL(blob);
+      }
+    );
+  } finally {
+    image.dispose();
   }
-  const longest = Math.max(bitmap.width, bitmap.height);
-  const scale = Math.min(1, 1600 / longest);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("無法處理圖片。");
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise<Blob | null>(resolve =>
-    canvas.toBlob(resolve, "image/webp", 0.84)
-  );
-  bitmap.close();
-  if (!blob) throw new Error("無法壓縮圖片。");
-  if (blob.size > 5 * 1024 * 1024)
-    throw new Error("壓縮後照片仍超過 5 MB，請換一張較小的圖片。");
-  return new Promise<{ dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" }>(
-    (resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          resolve(normalizedCanvasImage(blob, String(reader.result)));
-        } catch (error) {
-          reject(error);
-        }
-      };
-      reader.onerror = () => reject(new Error("無法讀取壓縮後圖片。"));
-      reader.readAsDataURL(blob);
-    }
-  );
 }
 
 function parseCsv(content: string) {
