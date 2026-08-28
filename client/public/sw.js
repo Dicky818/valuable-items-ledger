@@ -2,6 +2,9 @@ const CACHE = "cherish-ledger-shell-v3";
 const APP_SHELL = ["/", "/manifest.json"];
 self.addEventListener("install", event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
+self.addEventListener("message", event => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET" || event.request.url.includes("/api/")) return;
   const path = new URL(event.request.url).pathname;
