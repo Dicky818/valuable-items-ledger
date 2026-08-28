@@ -772,6 +772,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
       merchantName: draft.merchantName || null,
       purchaseAmount: Number(draft.purchaseAmount),
       categoryId: Number(draft.categoryId),
+      warrantyExpiryDate: draft.warrantyExpiryDate || null,
       note: draft.note || null,
     };
     if (!Number.isFinite(values.purchaseAmount) || values.purchaseAmount <= 0) {
