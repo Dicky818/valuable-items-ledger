@@ -27,6 +27,7 @@ import {
   type OfflineItem,
 } from "@/lib/offlineLedger";
 import { toInsuranceReportRows } from "@/lib/insuranceReport";
+import { isSupportedImageSource, normalizedCanvasImage } from "@/lib/imageInput";
 import { applyPhotoAutofillSuggestion } from "@/lib/photoSuggestion";
 import { preparePhotoAutofill } from "@/lib/photoAutofillFlow";
 import { applyReceiptSuggestion, prepareReceiptAutofill } from "@/lib/receiptAutofill";
@@ -270,8 +271,13 @@ function compactTotals(items: LedgerItem[], ownedOnly: boolean) {
 }
 
 async function compressImage(file: File) {
-  if (!file.type.startsWith("image/")) throw new Error("請選擇圖片檔案。");
-  const bitmap = await createImageBitmap(file);
+  if (!isSupportedImageSource(file)) throw new Error("請選擇 JPEG、PNG、WebP 或 iPhone HEIC／HEIF 圖片檔案。");
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("無法讀取這張圖片。請改用 JPEG、PNG，或使用 iPhone 重新拍攝後再試一次。");
+  }
   const longest = Math.max(bitmap.width, bitmap.height);
   const scale = Math.min(1, 1600 / longest);
   const canvas = document.createElement("canvas");
@@ -287,11 +293,16 @@ async function compressImage(file: File) {
   if (!blob) throw new Error("無法壓縮圖片。");
   if (blob.size > 5 * 1024 * 1024)
     throw new Error("壓縮後照片仍超過 5 MB，請換一張較小的圖片。");
-  return new Promise<{ dataUrl: string; contentType: "image/webp" }>(
+  return new Promise<{ dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" }>(
     (resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () =>
-        resolve({ dataUrl: String(reader.result), contentType: "image/webp" });
+      reader.onload = () => {
+        try {
+          resolve(normalizedCanvasImage(blob, String(reader.result)));
+        } catch (error) {
+          reject(error);
+        }
+      };
       reader.onerror = () => reject(new Error("無法讀取壓縮後圖片。"));
       reader.readAsDataURL(blob);
     }
@@ -2550,7 +2561,7 @@ export function ItemDialog({
                 <input
                   className="sr-only"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif"
                   capture="environment"
                   onChange={onPhotoChange}
                 />
@@ -2585,7 +2596,7 @@ export function ItemDialog({
                 <input
                   className="sr-only"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif"
                   capture="environment"
                   onChange={onReceiptChange}
                 />
