@@ -26,7 +26,7 @@ describe("analyzeReceipt", () => {
 
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", purchaseAmount: 1300, currency: "HKD", purchaseDate: "2026-08-24" });
     expect(invokeLLM).toHaveBeenCalledTimes(2);
-    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 1400 }));
+    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
   });
 
   it("returns a controlled manual-entry error after a second malformed response", async () => {
@@ -40,5 +40,14 @@ describe("analyzeReceipt", () => {
     invokeLLM.mockResolvedValue({ choices: [{ message: { content: `\`\`\`json\n${validContent}\n\`\`\`` } }] });
 
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", lineItems: [expect.objectContaining({ name: "Travel Watch" })] });
+  });
+
+  it("prefers forced tool arguments over free-form content for reliable structured extraction", async () => {
+    invokeLLM.mockResolvedValue({
+      choices: [{ message: { content: "", tool_calls: [{ id: "receipt-1", type: "function", function: { name: "submit_receipt_suggestion", arguments: validContent } }] } }],
+    });
+
+    await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", purchaseAmount: 1300 });
+    expect(invokeLLM).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
   });
 });
