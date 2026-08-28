@@ -42,12 +42,20 @@ describe("analyzeReceipt", () => {
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", lineItems: [expect.objectContaining({ name: "Travel Watch" })] });
   });
 
-  it("prefers forced tool arguments over free-form content for reliable structured extraction", async () => {
-    invokeLLM.mockResolvedValue({
-      choices: [{ message: { content: "", tool_calls: [{ id: "receipt-1", type: "function", function: { name: "submit_receipt_suggestion", arguments: validContent } }] } }],
-    });
+  it("uses forced tool arguments when the primary extractor returns no usable values", async () => {
+    invokeLLM
+      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify({ merchantName: null, purchaseAmount: null, currency: null, purchaseDate: null, lineItems: [], confidence: "low", evidence: [] }) } }] })
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: "",
+            tool_calls: [{ id: "receipt-1", type: "function", function: { name: "submit_receipt_suggestion", arguments: validContent } }],
+          },
+        }],
+      });
 
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", purchaseAmount: 1300 });
-    expect(invokeLLM).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
+    expect(invokeLLM).toHaveBeenCalledTimes(2);
+    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
   });
 });
