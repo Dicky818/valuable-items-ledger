@@ -139,6 +139,29 @@ describe("ledger router", () => {
     expect(dbMocks.listRecentReceiptAnalysisHistoryForUser).toHaveBeenCalledWith(7);
   });
 
+  it("reanalyzes only the authenticated owner's saved proof and records a new history suggestion", async () => {
+    const suggestion = { merchantName: "重新分析商店", purchaseAmount: 680, currency: "TWD", purchaseDate: "2026-08-20", lineItems: [], fieldConfidence: { merchantName: "medium", purchaseAmount: "high", currency: "high", purchaseDate: "low" }, confidence: "medium" as const, evidence: ["總計"] };
+    receiptMocks.analyzeReceipt.mockResolvedValue(suggestion);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 })));
+    const caller = appRouter.createCaller(createContext(7));
+    await expect(caller.ledger.items.receipt.reanalyze({ itemId: 9 })).resolves.toMatchObject({ merchantName: "重新分析商店", historyId: 44 });
+    expect(dbMocks.getReceiptDocumentForItemForUser).toHaveBeenCalledWith(7, 9);
+    expect(receiptMocks.analyzeReceipt).toHaveBeenCalledWith(expect.objectContaining({ dataUrl: expect.stringContaining("data:image/webp;base64") }));
+    expect(dbMocks.createReceiptAnalysisHistoryForUser).toHaveBeenCalledWith(7, suggestion, { source: "saved_proof", receiptDocumentId: 3 });
+  });
+
+  it("persists custom fields through create, update, and owner-scoped list data flows", async () => {
+    const values = { ...baseValues, customFields: { 序號: "SN-2026-001", 存放位置: "書房保險箱" } };
+    dbMocks.listItemsForUser.mockResolvedValue([{ item: { id: 9, userId: 7, customFields: values.customFields }, categoryName: "手錶" }]);
+    const caller = appRouter.createCaller(createContext(7));
+    await caller.ledger.items.create({ values, image: null });
+    await caller.ledger.items.update({ id: 9, values, image: null });
+    const listed = await caller.ledger.items.list();
+    expect(dbMocks.createItemForUser).toHaveBeenCalledWith(7, expect.objectContaining({ customFields: values.customFields }));
+    expect(dbMocks.updateItemForUser).toHaveBeenCalledWith(7, 9, expect.objectContaining({ customFields: values.customFields }));
+    expect(listed[0].customFields).toEqual(values.customFields);
+  });
+
   it("returns a controlled failure when photo analysis is unavailable without changing any item", async () => {
     visionMocks.analyzeItemPhoto.mockRejectedValue(new Error("照片分析暫時不可用"));
     const caller = appRouter.createCaller(createContext(7));

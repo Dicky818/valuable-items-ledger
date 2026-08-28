@@ -1630,6 +1630,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         receiptSelected={!editingItem && Boolean(receipt)}
         saveReceiptHistory={saveReceiptHistory}
         setSaveReceiptHistory={setSaveReceiptHistory}
+        receiptAnalysisId={receiptAnalysisId}
         receiptLineCount={receiptLines.length}
         saveReceipt={saveReceipt}
         setSaveReceipt={setSaveReceipt}
@@ -2253,6 +2254,7 @@ export function ItemDialog({
   receiptSelected = false,
   saveReceiptHistory = false,
   setSaveReceiptHistory,
+  receiptAnalysisId,
   receiptLineCount = 0,
   saveReceipt = false,
   setSaveReceipt,
@@ -2283,6 +2285,7 @@ export function ItemDialog({
   receiptSelected?: boolean;
   saveReceiptHistory?: boolean;
   setSaveReceiptHistory?: (value: boolean) => void;
+  receiptAnalysisId?: number | null;
   receiptLineCount?: number;
   saveReceipt?: boolean;
   setSaveReceipt?: (value: boolean) => void;
@@ -2610,6 +2613,7 @@ export function ItemDialog({
                   <div>
                     <span><strong>已預填收據資料。</strong>請核對上方商家、金額、幣別與購買日期。</span>
                     {receiptReviewFields.length > 0 && <p className="mt-1 font-medium text-amber-800 dark:text-amber-200">低信心：{receiptReviewFields.map(field => receiptReviewLabels[field]).join("、")}。</p>}
+                    {receiptAnalysisId && <p className="mt-1 font-medium text-[#166458] dark:text-emerald-200">此筆文字建議已存入辨識歷程（#{receiptAnalysisId}）；收據影像仍未保存。</p>}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {receiptReviewFields.length > 0 && <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg border-amber-400 bg-background text-amber-800 hover:bg-amber-100 dark:text-amber-200" onClick={() => receiptReviewFields.forEach(onReceiptFieldReviewed)}>已逐欄核對</Button>}
