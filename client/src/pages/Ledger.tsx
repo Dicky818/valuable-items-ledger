@@ -302,7 +302,7 @@ async function loadImageForCanvas(file: File): Promise<{
   }
 }
 
-async function compressImage(file: File) {
+export async function compressImage(file: File) {
   if (!isSupportedImageSource(file)) throw new Error("請選擇 JPEG、PNG、WebP 或 iPhone HEIC／HEIF 圖片檔案。");
   const image = await loadImageForCanvas(file);
   try {

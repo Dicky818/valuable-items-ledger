@@ -168,4 +168,37 @@ describe("ItemDialog manual confirmation", () => {
     await user.click(view.getByRole("button", { name: "檢視並拆分 2 個品項" }));
     expect(onReviewReceiptItems).toHaveBeenCalledOnce();
   });
+
+  it("forwards an iOS-style HEIC file with an empty MIME type from both image pickers", async () => {
+    const onPhotoChange = vi.fn();
+    const onReceiptChange = vi.fn();
+    const user = userEvent.setup();
+    const view = render(
+      <ItemDialog
+        open
+        onOpenChange={() => undefined}
+        draft={{ name: "測試物品", merchantName: "", purchaseAmount: "100", currency: "TWD", purchaseDate: "2026-08-24", warrantyExpiryDate: "", categoryId: "1", status: "owned", note: "" }}
+        setDraft={() => undefined}
+        categories={[{ id: 1, name: "3C" }]}
+        editingItem={null}
+        photo={null}
+        setPhoto={() => undefined}
+        isAnalyzing={false}
+        isAnalyzingReceipt={false}
+        removeExistingPhoto={false}
+        setRemoveExistingPhoto={() => undefined}
+        onPhotoChange={onPhotoChange}
+        onReceiptChange={onReceiptChange}
+        onSubmit={event => event.preventDefault()}
+        isSubmitting={false}
+      />,
+    );
+    const heic = new File(["test"], "IMG_4821.HEIC", { type: "" });
+    await user.upload(view.getByLabelText("拍照或選擇物品照片並預填資料"), heic);
+    await user.upload(view.getByLabelText("拍攝或選擇收據，擷取商家、總額與明細品項"), heic);
+    expect(onPhotoChange).toHaveBeenCalledOnce();
+    expect(onReceiptChange).toHaveBeenCalledOnce();
+    expect(onPhotoChange.mock.calls[0][0].target.files?.[0].name).toBe("IMG_4821.HEIC");
+    expect(onReceiptChange.mock.calls[0][0].target.files?.[0].type).toBe("");
+  });
 });
