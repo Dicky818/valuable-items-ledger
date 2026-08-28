@@ -104,27 +104,13 @@ export async function analyzeReceipt(input: { dataUrl: string }): Promise<Receip
     console.warn("[ReceiptVision] Primary structured vision response was unusable; trying the fallback.");
   }
 
-  // Fallback handles providers that occasionally return malformed free-form JSON.
+  // The secondary vision model keeps JSON Schema output but avoids tool-call
+  // envelopes, which some provider adapters omit from the returned message.
   const fallback = await invokeLLM({
     model: "gpt-5-mini",
     maxTokens: 3200,
-    messages: [
-      ...receiptMessages(input.dataUrl).slice(0, 1),
-      {
-        role: "system",
-        content: "僅能透過 submit_receipt_suggestion 工具提交結果，勿輸出其他文字。",
-      },
-      ...receiptMessages(input.dataUrl).slice(1),
-    ],
-    tools: [{
-      type: "function",
-      function: {
-        name: "submit_receipt_suggestion",
-        description: "提交從收據圖片擷取的保守結構化建議。",
-        parameters: receiptOutputSchema.schema,
-      },
-    }],
-    toolChoice: { name: "submit_receipt_suggestion" },
+    messages: receiptMessages(input.dataUrl),
+    response_format: { type: "json_schema", json_schema: receiptOutputSchema },
   });
   const content = getReceiptPayload(fallback);
   if (!content) throw new Error("收據辨識未傳回可用結果，請重新拍攝清晰收據或手動填寫。");

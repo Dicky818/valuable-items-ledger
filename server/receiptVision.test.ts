@@ -26,7 +26,7 @@ describe("analyzeReceipt", () => {
 
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", purchaseAmount: 1300, currency: "HKD", purchaseDate: "2026-08-24" });
     expect(invokeLLM).toHaveBeenCalledTimes(2);
-    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
+    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, response_format: expect.objectContaining({ type: "json_schema" }) }));
   });
 
   it("returns a controlled manual-entry error after a second malformed response", async () => {
@@ -42,20 +42,13 @@ describe("analyzeReceipt", () => {
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", lineItems: [expect.objectContaining({ name: "Travel Watch" })] });
   });
 
-  it("uses forced tool arguments when the primary extractor returns no usable values", async () => {
+  it("uses the secondary JSON Schema vision response when the primary extractor returns no usable values", async () => {
     invokeLLM
       .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify({ merchantName: null, purchaseAmount: null, currency: null, purchaseDate: null, lineItems: [], confidence: "low", evidence: [] }) } }] })
-      .mockResolvedValueOnce({
-        choices: [{
-          message: {
-            content: "",
-            tool_calls: [{ id: "receipt-1", type: "function", function: { name: "submit_receipt_suggestion", arguments: validContent } }],
-          },
-        }],
-      });
+      .mockResolvedValueOnce({ choices: [{ message: { content: validContent } }] });
 
     await expect(analyzeReceipt(image)).resolves.toMatchObject({ merchantName: "Demo Archive Store", purchaseAmount: 1300 });
     expect(invokeLLM).toHaveBeenCalledTimes(2);
-    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, toolChoice: { name: "submit_receipt_suggestion" } }));
+    expect(invokeLLM).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-5-mini", maxTokens: 3200, response_format: expect.objectContaining({ type: "json_schema" }) }));
   });
 });
