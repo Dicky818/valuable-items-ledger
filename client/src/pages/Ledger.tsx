@@ -29,7 +29,7 @@ import {
 import { toInsuranceReportRows } from "@/lib/insuranceReport";
 import { applyPhotoAutofillSuggestion } from "@/lib/photoSuggestion";
 import { preparePhotoAutofill } from "@/lib/photoAutofillFlow";
-import { prepareReceiptAutofill } from "@/lib/receiptAutofill";
+import { applyReceiptSuggestion, prepareReceiptAutofill } from "@/lib/receiptAutofill";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import {
@@ -43,6 +43,7 @@ import {
   FileText,
   FileSpreadsheet,
   Filter,
+  History,
   ImagePlus,
   Loader2,
   Moon,
@@ -83,6 +84,7 @@ type LedgerItem = {
   warrantyExpiryDate: Date | null;
   status: Status;
   note: string | null;
+  customFields?: Record<string, string> | null;
   imageUrl: string | null;
   receiptDocumentId: number | null;
   deletedAt: Date | null;
@@ -98,6 +100,7 @@ type ItemDraft = {
   categoryId: string;
   status: Status;
   note: string;
+  customFields?: Record<string, string>;
 };
 
 type ReceiptImage = {
@@ -109,6 +112,20 @@ type ReceiptLineDraft = ItemDraft & {
   clientId: string;
   selected: boolean;
   evidence: string[];
+  fieldConfidence?: Partial<{ name: "high" | "medium" | "low"; purchaseAmount: "high" | "medium" | "low" }>;
+};
+
+type ReceiptReviewField = "merchantName" | "purchaseAmount" | "currency" | "purchaseDate";
+type ReceiptHistoryEntry = {
+  id: number;
+  source: "capture" | "saved_proof";
+  merchantName: string | null;
+  purchaseAmount: string | null;
+  currency: string | null;
+  purchaseDate: Date | null;
+  confidence: "high" | "medium" | "low";
+  evidence: string[];
+  createdAt: Date;
 };
 
 type ImportMapping = Record<
@@ -180,7 +197,28 @@ const defaultDraft = (categoryId = ""): ItemDraft => ({
   categoryId,
   status: "owned",
   note: "",
+  customFields: {},
 });
+
+const receiptReviewLabels: Record<ReceiptReviewField, string> = {
+  merchantName: "商家名稱",
+  purchaseAmount: "購買金額",
+  currency: "幣別",
+  purchaseDate: "購買日期",
+};
+
+function getLowConfidenceReceiptFields(suggestion: {
+  merchantName: string | null;
+  purchaseAmount: number | null;
+  currency: string | null;
+  purchaseDate: string | null;
+  fieldConfidence: Record<ReceiptReviewField, "high" | "medium" | "low">;
+}): ReceiptReviewField[] {
+  return (Object.keys(receiptReviewLabels) as ReceiptReviewField[]).filter(field => {
+    const value = suggestion[field];
+    return value !== null && suggestion.fieldConfidence[field] === "low";
+  });
+}
 
 function formatMoney(value: number | string, currency = "TWD") {
   const amount = Number(value || 0);
@@ -336,6 +374,7 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
   const [queuedItems, setQueuedItems] = useState<OfflineItem[]>([]);
   const [cachedItems, setCachedItems] = useState<LedgerItem[]>([]);
   const [itemDialogOpen, setItemDialogOpen] = useState(false);
+  const [receiptHistoryOpen, setReceiptHistoryOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -347,6 +386,9 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
   } | null>(null);
   const [receipt, setReceipt] = useState<ReceiptImage | null>(null);
   const [saveReceipt, setSaveReceipt] = useState(false);
+  const [saveReceiptHistory, setSaveReceiptHistory] = useState(false);
+  const [receiptAnalysisId, setReceiptAnalysisId] = useState<number | null>(null);
+  const [receiptReviewFields, setReceiptReviewFields] = useState<ReceiptReviewField[]>([]);
   const [receiptLines, setReceiptLines] = useState<ReceiptLineDraft[]>([]);
   const [receiptPreviewOpen, setReceiptPreviewOpen] = useState(false);
   const [receiptProofItemId, setReceiptProofItemId] = useState<number | null>(null);
@@ -424,11 +466,17 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
   const updatePreferences = trpc.ledger.preferences.update.useMutation();
   const analyzePhoto = trpc.ledger.items.analyzePhoto.useMutation();
   const analyzeReceipt = trpc.ledger.items.analyzeReceipt.useMutation();
+  const reanalyzeReceipt = trpc.ledger.items.receipt.reanalyze.useMutation();
   const receiptProofQuery = trpc.ledger.items.receipt.get.useQuery(
     { itemId: receiptProofItemId ?? 1 },
     { enabled: receiptProofItemId !== null }
   );
   const removeReceiptProof = trpc.ledger.items.receipt.remove.useMutation();
+  const receiptHistoryQuery = trpc.ledger.items.receipt.history.useQuery(
+    { itemId: editingItem?.id ?? 1 },
+    { enabled: Boolean(editingItem?.receiptDocumentId) },
+  );
+  const recentReceiptHistoryQuery = trpc.ledger.items.receiptHistory.useQuery(undefined, { enabled: !!user });
   const categories = categoriesQuery.data ?? [];
 
   const refreshOffline = useCallback(async () => {
@@ -567,6 +615,9 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
     setPhoto(null);
     setReceipt(null);
     setSaveReceipt(false);
+    setSaveReceiptHistory(false);
+    setReceiptAnalysisId(null);
+    setReceiptReviewFields([]);
     setReceiptLines([]);
     setReceiptPreviewOpen(false);
     setRemoveExistingPhoto(false);
@@ -593,8 +644,11 @@ export default function Ledger({ mode = "active" }: { mode?: Mode }) {
       categoryId: String(item.categoryId),
       status: item.status,
       note: item.note ?? "",
+      customFields: item.customFields ?? {},
     });
     setPhoto(null);
+    setReceiptAnalysisId(null);
+    setReceiptReviewFields([]);
     setRemoveExistingPhoto(false);
     setItemDialogOpen(true);
   }
@@ -654,7 +708,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
       const outcome = await prepareReceiptAutofill({
         photo: nextReceipt,
         draft,
-        analyze: image => analyzeReceipt.mutateAsync({ image }),
+        analyze: image => analyzeReceipt.mutateAsync({ image, saveHistory: saveReceiptHistory }),
       });
       if (outcome.state === "manual") {
         toast.error(outcome.error, {
@@ -663,6 +717,8 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         return;
       }
       setDraft(outcome.draft);
+      setReceiptAnalysisId(outcome.suggestion.historyId ?? null);
+      setReceiptReviewFields(getLowConfidenceReceiptFields(outcome.suggestion));
       const lineItems = outcome.suggestion.lineItems ?? [];
       if (lineItems.length > 0) {
         setReceiptLines(lineItems.map(line => ({
@@ -672,6 +728,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
           name: line.name,
           purchaseAmount: line.purchaseAmount === null ? "" : String(line.purchaseAmount),
           evidence: line.evidence,
+          fieldConfidence: line.fieldConfidence,
         })));
       }
       const confidenceLabel =
@@ -685,6 +742,22 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "收據處理失敗");
+    }
+  }
+
+  async function onReanalyzeSavedReceipt() {
+    if (!editingItem?.receiptDocumentId) return;
+    try {
+      const suggestion = await reanalyzeReceipt.mutateAsync({ itemId: editingItem.id });
+      setDraft(current => applyReceiptSuggestion(current, suggestion));
+      setReceiptAnalysisId(suggestion.historyId);
+      setReceiptReviewFields(getLowConfidenceReceiptFields(suggestion));
+      await utils.ledger.items.receipt.history.invalidate({ itemId: editingItem.id });
+      toast.success("已重新分析私密收據", {
+        description: "建議已預填在可編輯欄位；請核對標示為低信心的內容後再儲存。",
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "無法重新分析私密收據。");
     }
   }
 
@@ -735,6 +808,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
             items: [values],
             receipt,
             saveReceipt: true,
+            receiptAnalysisId: receiptAnalysisId ?? undefined,
           });
           toast.success("已加入帳本並私密保存購買憑證");
         } else {
@@ -778,7 +852,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
     try {
       const result = await createItemsFromReceipt.mutateAsync({
         items: selectedLines.map(
-          ({ clientId: _clientId, selected: _selected, evidence: _evidence, ...line }) => ({
+          ({ clientId: _clientId, selected: _selected, evidence: _evidence, fieldConfidence: _fieldConfidence, ...line }) => ({
             ...line,
             merchantName: line.merchantName || null,
             purchaseAmount: Number(line.purchaseAmount),
@@ -789,6 +863,7 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         ),
         receipt: saveReceipt ? receipt : null,
         saveReceipt,
+        receiptAnalysisId: receiptAnalysisId ?? undefined,
       });
       setReceiptPreviewOpen(false);
       setReceiptLines([]);
@@ -1041,6 +1116,17 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
                 aria-label="帳本偏好設定"
               >
                 <Settings2 className="h-4 w-4" />
+              </Button>
+            )}
+            {mode === "active" && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white"
+                onClick={() => setReceiptHistoryOpen(true)}
+                aria-label="收據辨識歷程"
+              >
+                <History className="h-4 w-4" />
               </Button>
             )}
             {mode === "active" && (
@@ -1463,6 +1549,9 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
                         <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
                           <span>{item.categoryName}</span>
                           <span>購入 {formatDate(item.purchaseDate)}</span>
+                          {Object.keys(item.customFields ?? {}).length > 0 && (
+                            <span>{Object.keys(item.customFields ?? {}).length} 個自訂欄位</span>
+                          )}
                           {mode === "active" && item.status === "owned" && (
                             <span>持有 {daysHeld(item.purchaseDate)} 天</span>
                           )}
@@ -1536,7 +1625,11 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         setPhoto={setPhoto}
         isAnalyzing={analyzePhoto.isPending}
         isAnalyzingReceipt={analyzeReceipt.isPending}
+        receiptReviewFields={receiptReviewFields}
+        onReceiptFieldReviewed={field => setReceiptReviewFields(current => current.filter(value => value !== field))}
         receiptSelected={!editingItem && Boolean(receipt)}
+        saveReceiptHistory={saveReceiptHistory}
+        setSaveReceiptHistory={setSaveReceiptHistory}
         receiptLineCount={receiptLines.length}
         saveReceipt={saveReceipt}
         setSaveReceipt={setSaveReceipt}
@@ -1545,6 +1638,10 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
         onPhotoChange={onPhotoChange}
         onReceiptChange={onReceiptChange}
         onReviewReceiptItems={() => setReceiptPreviewOpen(true)}
+        receiptHistory={(receiptHistoryQuery.data ?? []) as ReceiptHistoryEntry[]}
+        isLoadingReceiptHistory={receiptHistoryQuery.isLoading}
+        onReanalyzeSavedReceipt={() => void onReanalyzeSavedReceipt()}
+        isReanalyzingSavedReceipt={reanalyzeReceipt.isPending}
         onSubmit={saveItem}
         isSubmitting={
           createItem.isPending ||
@@ -1588,6 +1685,12 @@ async function onReceiptChange(event: ChangeEvent<HTMLInputElement>) {
           }
         }}
         isRemoving={removeReceiptProof.isPending}
+      />
+      <ReceiptHistoryDialog
+        open={receiptHistoryOpen}
+        onOpenChange={setReceiptHistoryOpen}
+        entries={(recentReceiptHistoryQuery.data ?? []) as ReceiptHistoryEntry[]}
+        isLoading={recentReceiptHistoryQuery.isLoading}
       />
       <CategoryDialog
         open={categoryDialogOpen}
@@ -2083,7 +2186,7 @@ function Field({
   label,
   children,
 }: {
-  label: string;
+  label: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -2091,6 +2194,19 @@ function Field({
       <span>{label}</span>
       {children}
     </label>
+  );
+}
+
+function ReviewFieldLabel({ label, needsReview }: { label: string; needsReview: boolean }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {label}
+      {needsReview && (
+        <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+          低信心，請核對
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -2132,7 +2248,11 @@ export function ItemDialog({
   setPhoto,
   isAnalyzing,
   isAnalyzingReceipt,
+  receiptReviewFields = [],
+  onReceiptFieldReviewed = () => undefined,
   receiptSelected = false,
+  saveReceiptHistory = false,
+  setSaveReceiptHistory,
   receiptLineCount = 0,
   saveReceipt = false,
   setSaveReceipt,
@@ -2141,6 +2261,10 @@ export function ItemDialog({
   onPhotoChange,
   onReceiptChange,
   onReviewReceiptItems,
+  receiptHistory = [],
+  isLoadingReceiptHistory = false,
+  onReanalyzeSavedReceipt = () => undefined,
+  isReanalyzingSavedReceipt = false,
   onSubmit,
   isSubmitting,
 }: {
@@ -2154,7 +2278,11 @@ export function ItemDialog({
   setPhoto: (photo: null) => void;
   isAnalyzing: boolean;
   isAnalyzingReceipt: boolean;
+  receiptReviewFields?: ReceiptReviewField[];
+  onReceiptFieldReviewed?: (field: ReceiptReviewField) => void;
   receiptSelected?: boolean;
+  saveReceiptHistory?: boolean;
+  setSaveReceiptHistory?: (value: boolean) => void;
   receiptLineCount?: number;
   saveReceipt?: boolean;
   setSaveReceipt?: (value: boolean) => void;
@@ -2163,6 +2291,10 @@ export function ItemDialog({
   onPhotoChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onReceiptChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onReviewReceiptItems?: () => void;
+  receiptHistory?: ReceiptHistoryEntry[];
+  isLoadingReceiptHistory?: boolean;
+  onReanalyzeSavedReceipt?: () => void;
+  isReanalyzingSavedReceipt?: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   isSubmitting: boolean;
 }) {
@@ -2193,20 +2325,19 @@ export function ItemDialog({
                 placeholder="例如：旅行手錶"
               />
             </Field>
-            <Field label="商家名稱（選填）">
+            <Field label={<ReviewFieldLabel label="商家名稱（選填）" needsReview={receiptReviewFields.includes("merchantName")} />}>
               <Input
                 maxLength={120}
                 value={draft.merchantName}
-                onChange={event =>
-                  setDraft(current => ({
-                    ...current,
-                    merchantName: event.target.value,
-                  }))
-                }
+                className={receiptReviewFields.includes("merchantName") ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""}
+                onChange={event => {
+                  setDraft(current => ({ ...current, merchantName: event.target.value }));
+                  onReceiptFieldReviewed("merchantName");
+                }}
                 placeholder="例如：範例商店"
               />
             </Field>
-            <Field label="購買金額">
+            <Field label={<ReviewFieldLabel label="購買金額" needsReview={receiptReviewFields.includes("purchaseAmount")} />}>
               <Input
                 required
                 type="number"
@@ -2214,27 +2345,25 @@ export function ItemDialog({
                 step="0.01"
                 inputMode="decimal"
                 value={draft.purchaseAmount}
-                onChange={event =>
-                  setDraft(current => ({
-                    ...current,
-                    purchaseAmount: event.target.value,
-                  }))
-                }
+                className={receiptReviewFields.includes("purchaseAmount") ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""}
+                onChange={event => {
+                  setDraft(current => ({ ...current, purchaseAmount: event.target.value }));
+                  onReceiptFieldReviewed("purchaseAmount");
+                }}
                 placeholder="0.00"
               />
             </Field>
-            <Field label="購買日期">
+            <Field label={<ReviewFieldLabel label="購買日期" needsReview={receiptReviewFields.includes("purchaseDate")} />}>
               <Input
                 required
                 type="date"
                 max={new Date().toISOString().slice(0, 10)}
                 value={draft.purchaseDate}
-                onChange={event =>
-                  setDraft(current => ({
-                    ...current,
-                    purchaseDate: event.target.value,
-                  }))
-                }
+                className={receiptReviewFields.includes("purchaseDate") ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""}
+                onChange={event => {
+                  setDraft(current => ({ ...current, purchaseDate: event.target.value }));
+                  onReceiptFieldReviewed("purchaseDate");
+                }}
               />
             </Field>
             <Field label="保固到期日（選填）">
@@ -2269,17 +2398,16 @@ export function ItemDialog({
                 </SelectContent>
               </Select>
             </Field>
-            <Field label="幣別">
+            <Field label={<ReviewFieldLabel label="幣別" needsReview={receiptReviewFields.includes("currency")} />}>
               <Input
                 required
                 maxLength={3}
                 value={draft.currency}
-                onChange={event =>
-                  setDraft(current => ({
-                    ...current,
-                    currency: event.target.value.toUpperCase(),
-                  }))
-                }
+                className={receiptReviewFields.includes("currency") ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""}
+                onChange={event => {
+                  setDraft(current => ({ ...current, currency: event.target.value.toUpperCase() }));
+                  onReceiptFieldReviewed("currency");
+                }}
                 placeholder="TWD"
               />
             </Field>
@@ -2314,6 +2442,76 @@ export function ItemDialog({
               className="min-h-22 resize-y"
             />
           </Field>
+          <fieldset className="rounded-2xl border border-dashed border-[#9abfb7] bg-[#f8fcfa] p-3 dark:border-emerald-800 dark:bg-emerald-950/15">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <legend className="text-sm font-semibold">自訂欄位</legend>
+                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">可記錄序號、保險單號、存放位置等專屬資訊；每件最多 12 項。</p>
+              </div>
+              <span className="shrink-0 text-xs text-muted-foreground">{Object.keys(draft.customFields ?? {}).length}/12</span>
+            </div>
+            {Object.entries(draft.customFields ?? {}).length > 0 && (
+              <div className="mt-3 space-y-2">
+                {Object.entries(draft.customFields ?? {}).map(([key, value], index) => (
+                  <div key={index} className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_auto] gap-2">
+                    <Input
+                      aria-label="自訂欄位名稱"
+                      maxLength={40}
+                      value={key}
+                      placeholder="例如：序號"
+                      onChange={event => setDraft(current => {
+                        const fields = { ...(current.customFields ?? {}) };
+                        delete fields[key];
+                        const nextKey = event.target.value.slice(0, 40);
+                        fields[nextKey] = value;
+                        return { ...current, customFields: fields };
+                      })}
+                    />
+                    <Input
+                      aria-label={`${key} 的內容`}
+                      maxLength={240}
+                      value={value}
+                      placeholder="輸入內容"
+                      onChange={event => setDraft(current => ({
+                        ...current,
+                        customFields: { ...(current.customFields ?? {}), [key]: event.target.value.slice(0, 240) },
+                      }))}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-10 w-10 text-muted-foreground hover:text-destructive"
+                      aria-label={`移除自訂欄位 ${key}`}
+                      onClick={() => setDraft(current => {
+                        const fields = { ...(current.customFields ?? {}) };
+                        delete fields[key];
+                        return { ...current, customFields: fields };
+                      })}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="mt-3 rounded-lg border-[#9abfb7]"
+              disabled={Object.keys(draft.customFields ?? {}).length >= 12}
+              onClick={() => setDraft(current => {
+                const fields = { ...(current.customFields ?? {}) };
+                let index = 1;
+                while (fields[`欄位 ${index}`]) index += 1;
+                fields[`欄位 ${index}`] = "";
+                return { ...current, customFields: fields };
+              })}
+            >
+              <Plus className="mr-1.5 h-3.5 w-3.5" />新增自訂欄位
+            </Button>
+          </fieldset>
           <div>
             <Label className="text-xs text-muted-foreground">
               物品照片（選填，單張）
@@ -2364,6 +2562,19 @@ export function ItemDialog({
               <Label className="text-xs text-muted-foreground">
                 收據（選填，可預填或拆分品項）
               </Label>
+              {!editingItem && setSaveReceiptHistory && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-xl border border-dashed border-[#9abfb7] bg-[#f8fcfa] px-3 py-2.5 text-xs text-[#165c51] dark:border-emerald-800 dark:bg-emerald-950/15 dark:text-emerald-100">
+                  <Checkbox
+                    checked={saveReceiptHistory}
+                    onCheckedChange={value => setSaveReceiptHistory(Boolean(value))}
+                    aria-label="保存收據辨識文字歷程"
+                  />
+                  <span>
+                    <strong>保存此次辨識的文字歷程</strong>
+                    <br />只保存建議、信心與時間，不保存收據影像；未勾選時，分析結果只留在本次表單。
+                  </span>
+                </label>
+              )}
               <label className="mt-2 flex h-16 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed text-sm text-muted-foreground hover:border-[#b2772f] hover:text-[#8d661f]">
                 <FileText className="h-4 w-4" />
                 拍攝或選擇收據，擷取商家、總額與明細品項
@@ -2396,18 +2607,51 @@ export function ItemDialog({
               )}
               {receiptSelected && !isAnalyzingReceipt && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2.5 text-xs text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100" role="status" aria-live="polite">
-                  <span><strong>已預填收據資料。</strong>請核對上方商家、金額、幣別與購買日期。</span>
-                  {receiptLineCount > 0 && onReviewReceiptItems && (
-                    <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg border-emerald-300 bg-background text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:text-emerald-200" onClick={onReviewReceiptItems}>
-                      檢視並拆分 {receiptLineCount} 個品項
-                    </Button>
-                  )}
+                  <div>
+                    <span><strong>已預填收據資料。</strong>請核對上方商家、金額、幣別與購買日期。</span>
+                    {receiptReviewFields.length > 0 && <p className="mt-1 font-medium text-amber-800 dark:text-amber-200">低信心：{receiptReviewFields.map(field => receiptReviewLabels[field]).join("、")}。</p>}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {receiptReviewFields.length > 0 && <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg border-amber-400 bg-background text-amber-800 hover:bg-amber-100 dark:text-amber-200" onClick={() => receiptReviewFields.forEach(onReceiptFieldReviewed)}>已逐欄核對</Button>}
+                    {receiptLineCount > 0 && onReviewReceiptItems && (
+                      <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg border-emerald-300 bg-background text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:text-emerald-200" onClick={onReviewReceiptItems}>
+                        檢視並拆分 {receiptLineCount} 個品項
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )}
               <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
                 辨識到多個品項時，下一步可逐項確認並拆分建立；無法清楚讀取的欄位會保持原值。
               </p>
             </div>
+            {editingItem?.receiptDocumentId && (
+              <section className="mt-4 rounded-2xl border border-[#d7c39c] bg-amber-50/50 p-3 dark:border-amber-800 dark:bg-amber-950/15" aria-label="收據辨識歷程">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-amber-950 dark:text-amber-100"><History className="h-4 w-4" />收據辨識歷程</p>
+                    <p className="mt-0.5 text-xs leading-5 text-amber-900/75 dark:text-amber-100/75">歷程只記錄本憑證的辨識建議與信心，不會自動覆寫此物品。</p>
+                  </div>
+                  <Button type="button" size="sm" variant="outline" className="rounded-lg border-amber-400 bg-background text-amber-900 hover:bg-amber-100 dark:text-amber-200" onClick={onReanalyzeSavedReceipt} disabled={isReanalyzingSavedReceipt}>
+                    {isReanalyzingSavedReceipt ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}重新分析
+                  </Button>
+                </div>
+                {isLoadingReceiptHistory ? (
+                  <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />正在讀取辨識歷程…</div>
+                ) : receiptHistory.length > 0 ? (
+                  <div className="mt-3 max-h-40 space-y-2 overflow-y-auto pr-1">
+                    {receiptHistory.map(entry => (
+                      <div key={entry.id} className="rounded-xl bg-background/80 px-3 py-2 text-xs shadow-sm">
+                        <div className="flex items-center justify-between gap-2"><span className="font-medium">{entry.source === "saved_proof" ? "私密憑證重新分析" : "建立時的收據分析"}</span><span className={entry.confidence === "low" ? "font-semibold text-amber-700 dark:text-amber-300" : "text-muted-foreground"}>{entry.confidence === "high" ? "較高信心" : entry.confidence === "medium" ? "中等信心" : "低信心"}</span></div>
+                        <p className="mt-1 truncate text-muted-foreground">{[entry.merchantName, entry.purchaseAmount && `${entry.currency ?? ""} ${entry.purchaseAmount}`, entry.purchaseDate ? formatDate(entry.purchaseDate) : null].filter(Boolean).join(" · ") || "未擷取到可用欄位"}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 rounded-xl bg-background/65 px-3 py-2 text-xs text-muted-foreground">尚無可顯示的已保存憑證分析紀錄。按「重新分析」即可新增一筆可追溯建議。</p>
+                )}
+              </section>
+            )}
             <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
               開始辨識時，壓縮後照片會傳送至受保護的分析服務；看不清的欄位不會自動編造。
             </p>
@@ -2495,11 +2739,11 @@ export function ReceiptSplitDialog({
                     {line.evidence.length > 0 && <p className="truncate text-[11px] text-muted-foreground">收據文字：{line.evidence.join("、")}</p>}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-[1fr_9rem_10rem]">
-                    <Field label="物品名稱">
-                      <Input disabled={!line.selected} value={line.name} maxLength={100} onChange={event => updateLine(line.clientId, { name: event.target.value })} />
+                    <Field label={<ReviewFieldLabel label="物品名稱" needsReview={line.fieldConfidence?.name === "low"} />}>
+                      <Input disabled={!line.selected} className={line.fieldConfidence?.name === "low" ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""} value={line.name} maxLength={100} onChange={event => updateLine(line.clientId, { name: event.target.value, fieldConfidence: { ...line.fieldConfidence, name: "medium" } })} />
                     </Field>
-                    <Field label="購買金額">
-                      <Input disabled={!line.selected} value={line.purchaseAmount} type="number" min="0.01" step="0.01" inputMode="decimal" onChange={event => updateLine(line.clientId, { purchaseAmount: event.target.value })} />
+                    <Field label={<ReviewFieldLabel label="購買金額" needsReview={line.fieldConfidence?.purchaseAmount === "low"} />}>
+                      <Input disabled={!line.selected} className={line.fieldConfidence?.purchaseAmount === "low" ? "border-amber-500 bg-amber-50/70 dark:bg-amber-950/20" : ""} value={line.purchaseAmount} type="number" min="0.01" step="0.01" inputMode="decimal" onChange={event => updateLine(line.clientId, { purchaseAmount: event.target.value, fieldConfidence: { ...line.fieldConfidence, purchaseAmount: "medium" } })} />
                     </Field>
                     <Field label="分類">
                       <Select disabled={!line.selected} value={line.categoryId || "__unset"} onValueChange={value => updateLine(line.clientId, { categoryId: value === "__unset" ? "" : value })}>
@@ -2570,6 +2814,53 @@ function ReceiptProofDialog({
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>關閉</Button>
           {proof && <Button type="button" variant="outline" className="border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground" disabled={isRemoving} onClick={onRemove}>{isRemoving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}移除憑證</Button>}
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReceiptHistoryDialog({
+  open,
+  onOpenChange,
+  entries,
+  isLoading,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  entries: ReceiptHistoryEntry[];
+  isLoading: boolean;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto rounded-2xl sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><History className="h-5 w-5 text-[#8d661f]" />收據辨識歷程</DialogTitle>
+          <DialogDescription>此處只顯示您明確選擇保存的文字建議、信心與時間；不會保存或顯示收據影像。</DialogDescription>
+        </DialogHeader>
+        {isLoading ? (
+          <div className="flex h-40 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-[#8d661f]" /></div>
+        ) : entries.length ? (
+          <div className="space-y-3 py-2">
+            {entries.map(entry => (
+              <article key={entry.id} className="rounded-2xl border bg-muted/25 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium">{entry.source === "saved_proof" ? "私密憑證重新分析" : "收據預填分析"}</p>
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${entry.confidence === "low" ? "bg-amber-500/15 text-amber-800 dark:text-amber-200" : entry.confidence === "high" ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200" : "bg-muted text-muted-foreground"}`}>{entry.confidence === "high" ? "較高信心" : entry.confidence === "medium" ? "中等信心" : "低信心"}</span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">{new Intl.DateTimeFormat("zh-TW", { dateStyle: "medium", timeStyle: "short" }).format(new Date(entry.createdAt))}</p>
+                <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                  <div><dt className="text-muted-foreground">商家</dt><dd className="mt-0.5 font-medium">{entry.merchantName ?? "未擷取"}</dd></div>
+                  <div><dt className="text-muted-foreground">總額</dt><dd className="mt-0.5 font-medium">{entry.purchaseAmount ? `${entry.currency ?? ""} ${entry.purchaseAmount}` : "未擷取"}</dd></div>
+                  <div><dt className="text-muted-foreground">日期</dt><dd className="mt-0.5 font-medium">{entry.purchaseDate ? formatDate(entry.purchaseDate) : "未擷取"}</dd></div>
+                  <div><dt className="text-muted-foreground">辨識證據</dt><dd className="mt-0.5 truncate font-medium">{entry.evidence.join("、") || "未提供"}</dd></div>
+                </dl>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-muted/60 p-5 text-sm leading-6 text-muted-foreground">目前尚無文字辨識歷程。新增物品時勾選「保存此次辨識的文字歷程」，即可在這裡回顧建議與信心，不會保存收據影像。</div>
+        )}
+        <DialogFooter><Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>關閉</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );

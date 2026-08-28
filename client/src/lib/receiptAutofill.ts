@@ -5,9 +5,11 @@ export type ReceiptSuggestion = {
   purchaseAmount: number | null;
   currency: string | null;
   purchaseDate: string | null;
-  lineItems?: { name: string; quantity: number; purchaseAmount: number | null; evidence: string[] }[];
+  lineItems?: { name: string; quantity: number; purchaseAmount: number | null; fieldConfidence: { name: "high" | "medium" | "low"; purchaseAmount: "high" | "medium" | "low" }; evidence: string[] }[];
+  fieldConfidence: { merchantName: "high" | "medium" | "low"; purchaseAmount: "high" | "medium" | "low"; currency: "high" | "medium" | "low"; purchaseDate: "high" | "medium" | "low" };
   confidence: "high" | "medium" | "low";
   evidence: string[];
+  historyId?: number | null;
 };
 
 export type ReceiptAutofillDraft = {

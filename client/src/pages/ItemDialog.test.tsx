@@ -56,6 +56,47 @@ function DialogHarness({
 }
 
 describe("ItemDialog manual confirmation", () => {
+  it("highlights low-confidence receipt fields until the user marks them reviewed", async () => {
+    const onReviewed = vi.fn();
+    const view = render(
+      <ItemDialog
+        open
+        onOpenChange={() => undefined}
+        draft={{ name: "收據物品", merchantName: "可能的商家", purchaseAmount: "800", currency: "TWD", purchaseDate: "2026-08-24", warrantyExpiryDate: "", categoryId: "1", status: "owned", note: "" }}
+        setDraft={() => undefined}
+        categories={[{ id: 1, name: "3C" }]}
+        editingItem={null}
+        photo={null}
+        setPhoto={() => undefined}
+        isAnalyzing={false}
+        isAnalyzingReceipt={false}
+        receiptReviewFields={["merchantName"]}
+        onReceiptFieldReviewed={onReviewed}
+        removeExistingPhoto={false}
+        setRemoveExistingPhoto={() => undefined}
+        onPhotoChange={() => undefined}
+        onReceiptChange={() => undefined}
+        onSubmit={event => event.preventDefault()}
+        isSubmitting={false}
+      />
+    );
+    expect(view.getByText("低信心，請核對")).toBeTruthy();
+    await userEvent.setup().type(view.getByRole("textbox", { name: /商家名稱/ }), " ");
+    expect(onReviewed).toHaveBeenCalledWith("merchantName");
+  });
+
+  it("allows users to add a named custom field and its value", async () => {
+    const onSaved = vi.fn();
+    const user = userEvent.setup();
+    const view = render(<DialogHarness onSaved={onSaved} />);
+    await user.click(view.getByRole("button", { name: "新增自訂欄位" }));
+    const nameInput = view.getByLabelText("自訂欄位名稱");
+    await user.clear(nameInput);
+    await user.type(nameInput, "序號");
+    await user.type(view.getByRole("textbox", { name: /序號 的內容/ }), "SN-2026-001");
+    expect((view.getByRole("textbox", { name: /序號 的內容/ }) as HTMLInputElement).value).toBe("SN-2026-001");
+  });
+
   it("submits the manually overridden values after a low-confidence suggestion", async () => {
     const onSaved = vi.fn();
     const user = userEvent.setup();

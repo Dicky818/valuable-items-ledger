@@ -15,6 +15,7 @@ export type OfflineItem = {
     categoryId: number;
     status: LedgerStatus;
     note?: string | null;
+    customFields?: Record<string, string>;
   };
   image?: { dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" } | null;
   createdAt: number;

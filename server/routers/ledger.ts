@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
   bulkUpdateItemsForUser,
+  createReceiptAnalysisHistoryForUser,
   createCategoryForUser,
   createItemForUser,
   createItemsFromReceiptForUser,
@@ -14,6 +15,8 @@ import {
   getReceiptDocumentForItemForUser,
   getWarrantyItemsForUser,
   listItemsForUser,
+  listRecentReceiptAnalysisHistoryForUser,
+  listReceiptAnalysisHistoryForItemForUser,
   restoreItemsForUser,
   removeReceiptDocumentFromItemForUser,
   softDeleteItemsForUser,
@@ -30,6 +33,10 @@ import { protectedProcedure, router } from "../_core/trpc";
 
 const statusSchema = z.enum(itemStatusValues);
 const itemIdSchema = z.number().int().positive();
+const customFieldsSchema = z
+  .record(z.string().trim().min(1, "自訂欄位名稱不可空白").max(40, "自訂欄位名稱最多 40 字"), z.string().trim().max(240, "自訂欄位內容最多 240 字"))
+  .refine(values => Object.keys(values).length <= 12, "每件物品最多 12 個自訂欄位")
+  .default({});
 const purchaseDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式")
@@ -44,6 +51,7 @@ const itemValuesSchema = z.object({
   status: statusSchema.default("owned"),
   warrantyExpiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式").nullable().optional(),
   note: z.string().trim().max(4000, "備註最多 4,000 字").nullish(),
+  customFields: customFieldsSchema,
 }).superRefine((values, ctx) => {
   if (values.warrantyExpiryDate && values.warrantyExpiryDate < values.purchaseDate) {
     ctx.addIssue({ code: "custom", path: ["warrantyExpiryDate"], message: "保固到期日不可早於購買日期。" });
@@ -168,19 +176,28 @@ export const ledgerRouter = router({
           categoryNames: categories.map(category => category.name),
         });
       }),
-    analyzeReceipt: protectedProcedure
-      .input(z.object({ image: imageSchema }))
-      .mutation(async ({ input }) => {
+  analyzeReceipt: protectedProcedure
+      .input(z.object({ image: imageSchema, saveHistory: z.boolean().default(false) }))
+      .mutation(async ({ ctx, input }) => {
         const image = validateImageForAnalysis(input.image);
-        return analyzeReceipt({ dataUrl: image.dataUrl });
+        const suggestion = await analyzeReceipt({ dataUrl: image.dataUrl });
+        const historyId = input.saveHistory
+          ? await createReceiptAnalysisHistoryForUser(ctx.user.id, suggestion, { source: "capture" })
+          : null;
+        return { ...suggestion, historyId };
       }),
     createFromReceipt: protectedProcedure
-      .input(z.object({ items: z.array(itemValuesSchema).min(1).max(20), receipt: imageSchema, saveReceipt: z.boolean().default(false) }))
+      .input(z.object({ items: z.array(itemValuesSchema).min(1).max(20), receipt: imageSchema, saveReceipt: z.boolean().default(false), receiptAnalysisId: itemIdSchema.optional() }))
       .mutation(async ({ ctx, input }) => {
         if (input.saveReceipt && !input.receipt) throw badRequest("若要私密保存收據，請先拍攝或選擇一張收據。");
         for (const item of input.items) await assertAccessibleCategory(ctx.user.id, item.categoryId);
         const receipt = input.saveReceipt ? await uploadReceiptProof(ctx.user.id, input.receipt) : undefined;
-        const created = await createItemsFromReceiptForUser(ctx.user.id, input.items.map(toInsertItem), receipt);
+        const created = await createItemsFromReceiptForUser(
+          ctx.user.id,
+          input.items.map(toInsertItem),
+          receipt,
+          ...(input.receiptAnalysisId ? [input.receiptAnalysisId] : []),
+        );
         return { created: created.ids.length, ids: created.ids, receiptSaved: Boolean(created.receiptDocumentId) };
       }),
     receipt: router({
@@ -194,7 +211,22 @@ export const ledgerRouter = router({
         if (!removed) throw new TRPCError({ code: "NOT_FOUND", message: "找不到此物品的購買憑證。" });
         return { success: true };
       }),
+      history: protectedProcedure.input(z.object({ itemId: itemIdSchema })).query(({ ctx, input }) =>
+        listReceiptAnalysisHistoryForItemForUser(ctx.user.id, input.itemId),
+      ),
+      reanalyze: protectedProcedure.input(z.object({ itemId: itemIdSchema })).mutation(async ({ ctx, input }) => {
+        const document = await getReceiptDocumentForItemForUser(ctx.user.id, input.itemId);
+        if (!document) throw new TRPCError({ code: "NOT_FOUND", message: "找不到可重新分析的私密購買憑證。" });
+        const response = await fetch(await storageGetSignedUrl(document.fileKey));
+        if (!response.ok) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "無法讀取私密購買憑證，請稍後再試。" });
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) throw badRequest("憑證影像大小不符合重新分析限制。");
+        const suggestion = await analyzeReceipt({ dataUrl: `data:${document.contentType};base64,${buffer.toString("base64")}` });
+        const historyId = await createReceiptAnalysisHistoryForUser(ctx.user.id, suggestion, { source: "saved_proof", receiptDocumentId: document.id });
+        return { ...suggestion, historyId };
+      }),
     }),
+    receiptHistory: protectedProcedure.query(({ ctx }) => listRecentReceiptAnalysisHistoryForUser(ctx.user.id)),
     list: protectedProcedure.input(filtersSchema.optional()).query(async ({ ctx, input }) => {
       const records = await listItemsForUser(ctx.user.id, input ?? {});
       return Promise.all(

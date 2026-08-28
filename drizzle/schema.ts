@@ -3,6 +3,7 @@ import {
   decimal,
   index,
   int,
+  json,
   mysqlEnum,
   mysqlTable,
   text,
@@ -72,6 +73,46 @@ export const receiptDocuments = mysqlTable(
   table => [index("receipt_documents_owner_idx").on(table.userId)],
 );
 
+type StoredReceiptFieldConfidence = {
+  merchantName: "high" | "medium" | "low";
+  purchaseAmount: "high" | "medium" | "low";
+  currency: "high" | "medium" | "low";
+  purchaseDate: "high" | "medium" | "low";
+};
+
+type StoredReceiptLine = {
+  name: string;
+  quantity: number;
+  purchaseAmount: number | null;
+  fieldConfidence: { name: "high" | "medium" | "low"; purchaseAmount: "high" | "medium" | "low" };
+  evidence: string[];
+};
+
+export const receiptAnalysisHistory = mysqlTable(
+  "receipt_analysis_history",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    receiptDocumentId: int("receiptDocumentId").references(() => receiptDocuments.id, { onDelete: "set null" }),
+    source: mysqlEnum("source", ["capture", "saved_proof"]).notNull().default("capture"),
+    merchantName: varchar("merchantName", { length: 120 }),
+    purchaseAmount: decimal("purchaseAmount", { precision: 12, scale: 2 }),
+    currency: varchar("currency", { length: 3 }),
+    purchaseDate: date("purchaseDate"),
+    lineItems: json("lineItems").$type<StoredReceiptLine[] | null>(),
+    fieldConfidence: json("fieldConfidence").$type<StoredReceiptFieldConfidence>().notNull(),
+    confidence: mysqlEnum("confidence", ["high", "medium", "low"]).notNull(),
+    evidence: json("evidence").$type<string[]>().notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [
+    index("receipt_analysis_history_owner_created_idx").on(table.userId, table.createdAt),
+    index("receipt_analysis_history_document_idx").on(table.receiptDocumentId),
+  ],
+);
+
 export const items = mysqlTable(
   "items",
   {
@@ -90,6 +131,7 @@ export const items = mysqlTable(
     warrantyExpiryDate: date("warrantyExpiryDate"),
     status: mysqlEnum("status", itemStatusValues).notNull().default("owned"),
     note: text("note"),
+    customFields: json("customFields").$type<Record<string, string>>(),
     imageKey: text("imageKey"),
     imageUrl: text("imageUrl"),
     receiptDocumentId: int("receiptDocumentId").references(() => receiptDocuments.id, { onDelete: "set null" }),
@@ -150,4 +192,6 @@ export type ItemPhoto = typeof itemPhotos.$inferSelect;
 export type InsertItemPhoto = typeof itemPhotos.$inferInsert;
 export type ReceiptDocument = typeof receiptDocuments.$inferSelect;
 export type InsertReceiptDocument = typeof receiptDocuments.$inferInsert;
+export type ReceiptAnalysisHistory = typeof receiptAnalysisHistory.$inferSelect;
+export type InsertReceiptAnalysisHistory = typeof receiptAnalysisHistory.$inferInsert;
 export type ExchangeRate = typeof exchangeRates.$inferSelect;

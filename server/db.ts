@@ -21,12 +21,14 @@ import {
   categories,
   exchangeRates,
   items,
+  receiptAnalysisHistory,
   receiptDocuments,
   type InsertCategory,
   type InsertItem,
   type InsertUser,
   users,
 } from "../drizzle/schema";
+import type { ReceiptSuggestion } from "./receiptVision";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -329,6 +331,7 @@ export async function createItemsFromReceiptForUser(
   userId: number,
   values: Omit<InsertItem, "userId" | "receiptDocumentId">[],
   receipt?: { fileKey: string; contentType: string },
+  receiptAnalysisId?: number,
 ) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
@@ -337,6 +340,12 @@ export async function createItemsFromReceiptForUser(
     if (receipt) {
       const inserted = await tx.insert(receiptDocuments).values({ userId, ...receipt });
       receiptDocumentId = inserted[0].insertId;
+      if (receiptAnalysisId) {
+        await tx
+          .update(receiptAnalysisHistory)
+          .set({ receiptDocumentId })
+          .where(and(eq(receiptAnalysisHistory.id, receiptAnalysisId), eq(receiptAnalysisHistory.userId, userId)));
+      }
     }
     const ids: number[] = [];
     for (const row of values) {
@@ -345,6 +354,76 @@ export async function createItemsFromReceiptForUser(
     }
     return { ids, receiptDocumentId };
   });
+}
+
+export async function createReceiptAnalysisHistoryForUser(
+  userId: number,
+  suggestion: ReceiptSuggestion,
+  options: { source: "capture" | "saved_proof"; receiptDocumentId?: number | null },
+) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const inserted = await db.insert(receiptAnalysisHistory).values({
+    userId,
+    receiptDocumentId: options.receiptDocumentId ?? null,
+    source: options.source,
+    merchantName: suggestion.merchantName,
+    purchaseAmount: suggestion.purchaseAmount === null ? null : String(suggestion.purchaseAmount),
+    currency: suggestion.currency,
+    purchaseDate: suggestion.purchaseDate ? new Date(`${suggestion.purchaseDate}T00:00:00`) : null,
+    lineItems: suggestion.lineItems,
+    fieldConfidence: suggestion.fieldConfidence,
+    confidence: suggestion.confidence,
+    evidence: suggestion.evidence,
+  });
+  return inserted[0].insertId;
+}
+
+export async function listRecentReceiptAnalysisHistoryForUser(userId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db
+    .select({
+      id: receiptAnalysisHistory.id,
+      source: receiptAnalysisHistory.source,
+      merchantName: receiptAnalysisHistory.merchantName,
+      purchaseAmount: receiptAnalysisHistory.purchaseAmount,
+      currency: receiptAnalysisHistory.currency,
+      purchaseDate: receiptAnalysisHistory.purchaseDate,
+      lineItems: receiptAnalysisHistory.lineItems,
+      fieldConfidence: receiptAnalysisHistory.fieldConfidence,
+      confidence: receiptAnalysisHistory.confidence,
+      evidence: receiptAnalysisHistory.evidence,
+      createdAt: receiptAnalysisHistory.createdAt,
+    })
+    .from(receiptAnalysisHistory)
+    .where(eq(receiptAnalysisHistory.userId, userId))
+    .orderBy(desc(receiptAnalysisHistory.createdAt), desc(receiptAnalysisHistory.id))
+    .limit(30);
+}
+
+export async function listReceiptAnalysisHistoryForItemForUser(userId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return db
+    .select({
+      id: receiptAnalysisHistory.id,
+      source: receiptAnalysisHistory.source,
+      merchantName: receiptAnalysisHistory.merchantName,
+      purchaseAmount: receiptAnalysisHistory.purchaseAmount,
+      currency: receiptAnalysisHistory.currency,
+      purchaseDate: receiptAnalysisHistory.purchaseDate,
+      lineItems: receiptAnalysisHistory.lineItems,
+      fieldConfidence: receiptAnalysisHistory.fieldConfidence,
+      confidence: receiptAnalysisHistory.confidence,
+      evidence: receiptAnalysisHistory.evidence,
+      createdAt: receiptAnalysisHistory.createdAt,
+    })
+    .from(receiptAnalysisHistory)
+    .innerJoin(items, eq(receiptAnalysisHistory.receiptDocumentId, items.receiptDocumentId))
+    .where(and(eq(items.userId, userId), eq(items.id, itemId), eq(receiptAnalysisHistory.userId, userId)))
+    .orderBy(desc(receiptAnalysisHistory.createdAt), desc(receiptAnalysisHistory.id))
+    .limit(30);
 }
 
 export async function getReceiptDocumentForItemForUser(userId: number, itemId: number) {
