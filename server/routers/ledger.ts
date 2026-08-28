@@ -41,6 +41,10 @@ const purchaseDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式")
   .refine(value => new Date(`${value}T00:00:00`).getTime() <= Date.now(), "購買日期不可晚於今天");
+const warrantyExpiryDateSchema = z
+  .union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式"), z.null()])
+  .optional()
+  .transform(value => value === "" ? null : value);
 const itemValuesSchema = z.object({
   name: z.string().trim().min(1, "請輸入物品名稱").max(100, "名稱最多 100 字"),
   merchantName: z.string().trim().max(120, "商家名稱最多 120 字").nullish(),
@@ -49,7 +53,7 @@ const itemValuesSchema = z.object({
   purchaseDate: purchaseDateSchema,
   categoryId: itemIdSchema,
   status: statusSchema.default("owned"),
-  warrantyExpiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "請使用 YYYY-MM-DD 日期格式").nullable().optional(),
+  warrantyExpiryDate: warrantyExpiryDateSchema,
   note: z.string().trim().max(4000, "備註最多 4,000 字").nullish(),
   customFields: customFieldsSchema,
 }).superRefine((values, ctx) => {

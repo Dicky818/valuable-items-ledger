@@ -121,6 +121,13 @@ describe("ledger router", () => {
     expect(dbMocks.createItemsFromReceiptForUser).toHaveBeenCalledWith(7, [expect.objectContaining({ name: "Travel watch", imageKey: null }), expect.objectContaining({ name: "Second item", imageKey: null })], { fileKey: "ledger/7/receipts/proof.webp", contentType: "image/webp" });
   });
 
+  it("normalizes an empty warranty date when creating an item with a receipt proof", async () => {
+    dbMocks.createItemsFromReceiptForUser.mockResolvedValueOnce({ ids: [13], receiptDocumentId: null });
+    const caller = appRouter.createCaller(createContext(7));
+    await expect(caller.ledger.items.createFromReceipt({ items: [{ ...baseValues, warrantyExpiryDate: "" }], receipt: null, saveReceipt: false })).resolves.toMatchObject({ created: 1 });
+    expect(dbMocks.createItemsFromReceiptForUser).toHaveBeenCalledWith(7, [expect.objectContaining({ warrantyExpiryDate: null })], undefined);
+  });
+
   it("does not save a proof without explicit consent and restricts proof access to the authenticated owner", async () => {
     const caller = appRouter.createCaller(createContext(7));
     await caller.ledger.items.createFromReceipt({ items: [baseValues], receipt: null, saveReceipt: false });
