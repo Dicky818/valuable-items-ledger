@@ -191,14 +191,17 @@ export const ledgerRouter = router({
         return { ...suggestion, historyId };
       }),
     createFromReceipt: protectedProcedure
-      .input(z.object({ items: z.array(itemValuesSchema).min(1).max(20), receipt: imageSchema, saveReceipt: z.boolean().default(false), receiptAnalysisId: itemIdSchema.optional() }))
+      .input(z.object({ items: z.array(itemValuesSchema).min(1).max(20), receipt: imageSchema, itemPhoto: imageSchema, saveReceipt: z.boolean().default(false), receiptAnalysisId: itemIdSchema.optional() }))
       .mutation(async ({ ctx, input }) => {
         if (input.saveReceipt && !input.receipt) throw badRequest("若要私密保存收據，請先拍攝或選擇一張收據。");
         for (const item of input.items) await assertAccessibleCategory(ctx.user.id, item.categoryId);
         const receipt = input.saveReceipt ? await uploadReceiptProof(ctx.user.id, input.receipt) : undefined;
+        const rows = input.items.map(toInsertItem);
+        // A single item photo belongs to the first selected item, never all split lines.
+        if (input.itemPhoto) Object.assign(rows[0], await uploadImage(ctx.user.id, input.itemPhoto));
         const created = await createItemsFromReceiptForUser(
           ctx.user.id,
-          input.items.map(toInsertItem),
+          rows,
           receipt,
           ...(input.receiptAnalysisId ? [input.receiptAnalysisId] : []),
         );
@@ -268,8 +271,9 @@ export const ledgerRouter = router({
       };
     }),
     create: protectedProcedure
-      .input(z.object({ values: itemValuesSchema, image: imageSchema }))
+      .input(z.object({ values: itemValuesSchema, image: imageSchema, expectedOwnerId: itemIdSchema.optional() }))
       .mutation(async ({ ctx, input }) => {
+        if (input.expectedOwnerId !== undefined && input.expectedOwnerId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN", message: "此待同步物品不屬於目前帳戶。" });
         await assertAccessibleCategory(ctx.user.id, input.values.categoryId);
         const image = await uploadImage(ctx.user.id, input.image);
         const id = await createItemForUser(ctx.user.id, {
@@ -302,8 +306,8 @@ export const ledgerRouter = router({
         return { success: true };
       }),
     delete: protectedProcedure.input(z.object({ ids: z.array(itemIdSchema).min(1).max(250) })).mutation(async ({ ctx, input }) => {
-      await softDeleteItemsForUser(ctx.user.id, input.ids);
-      return { success: true };
+      const movedIds = await softDeleteItemsForUser(ctx.user.id, input.ids);
+      return { success: true, movedIds };
     }),
     restore: protectedProcedure.input(z.object({ ids: z.array(itemIdSchema).min(1).max(250) })).mutation(async ({ ctx, input }) => {
       await restoreItemsForUser(ctx.user.id, input.ids);

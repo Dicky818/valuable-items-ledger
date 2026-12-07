@@ -89,6 +89,7 @@ describe("ItemDialog manual confirmation", () => {
     const onSaved = vi.fn();
     const user = userEvent.setup();
     const view = render(<DialogHarness onSaved={onSaved} />);
+    await user.click(view.getByText(/更多資料（保固/));
     await user.click(view.getByRole("button", { name: "新增自訂欄位" }));
     const nameInput = view.getByLabelText("自訂欄位名稱");
     await user.clear(nameInput);
@@ -109,6 +110,7 @@ describe("ItemDialog manual confirmation", () => {
     await user.type(screen.getByLabelText("購買金額"), "1388");
     await user.clear(screen.getByLabelText("購買日期"));
     await user.type(screen.getByLabelText("購買日期"), "2025-01-10");
+    await user.click(screen.getByText(/更多資料（保固/));
     await user.clear(screen.getByLabelText("備註"));
     await user.type(screen.getByLabelText("備註"), "手動修正備註");
     await user.click(screen.getByRole("button", { name: "加入帳本" }));
@@ -147,7 +149,7 @@ describe("ItemDialog manual confirmation", () => {
         setPhoto={() => undefined}
         isAnalyzing={false}
         isAnalyzingReceipt={false}
-        receiptSelected
+        receiptSelected receiptPhase="success"
         receiptLineCount={2}
         saveReceipt={false}
         setSaveReceipt={() => undefined}

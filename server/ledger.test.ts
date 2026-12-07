@@ -78,6 +78,11 @@ describe("ledger router", () => {
     financeMocks.buildConvertedAssetSummary.mockResolvedValue({ baseCurrency: "TWD", total: 2500.5, categories: [{ categoryId: 1, name: "手錶", total: 2500.5, count: 1 }], rates: [], unavailableCurrencies: [] });
   });
 
+  it("returns only IDs actually moved by this delete for the client's undo", async () => {
+    dbMocks.softDeleteItemsForUser.mockResolvedValueOnce([10]);
+    const result=await appRouter.createCaller(createContext(7)).ledger.items.delete({ids:[9,10]});
+    expect(result.movedIds).toEqual([10]);expect(dbMocks.softDeleteItemsForUser).toHaveBeenCalledWith(7,[9,10]);
+  });
   it("creates a valid item under the authenticated user and converts purchase dates safely", async () => {
     const caller = appRouter.createCaller(createContext(7));
     await expect(caller.ledger.items.create({ values: baseValues, image: null })).resolves.toEqual({ id: 9 });
@@ -121,6 +126,16 @@ describe("ledger router", () => {
     expect(dbMocks.createItemsFromReceiptForUser).toHaveBeenCalledWith(7, [expect.objectContaining({ name: "Travel watch", imageKey: null }), expect.objectContaining({ name: "Second item", imageKey: null })], { fileKey: "ledger/7/receipts/proof.webp", contentType: "image/webp" });
   });
 
+  it("preserves both the item photo and separate opt-in receipt using owner storage keys", async () => {
+    storageMocks.storagePut.mockResolvedValueOnce({key:"ledger/7/receipts/r.png"}).mockResolvedValueOnce({key:"ledger/7/i.png"});
+    const img = {contentType:"image/png" as const, dataUrl:"data:image/png;base64,AAAAAAAAAAAAAAAAAAAAAAAA"};
+    await appRouter.createCaller(createContext(7)).ledger.items.createFromReceipt({items:[baseValues], itemPhoto:img, receipt:img, saveReceipt:true});
+    expect(dbMocks.createItemsFromReceiptForUser).toHaveBeenCalledWith(7,[expect.objectContaining({imageKey:"ledger/7/i.png",imageUrl:null})],{fileKey:"ledger/7/receipts/r.png",contentType:"image/png"});
+  });
+  it("rejects an offline replay when the signed-in account changed, before writing anything", async () => {
+    await expect(appRouter.createCaller(createContext(7)).ledger.items.create({values:baseValues, expectedOwnerId:8})).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect(dbMocks.createItemForUser).not.toHaveBeenCalled(); expect(storageMocks.storagePut).not.toHaveBeenCalled();
+  });
   it("normalizes an empty warranty date when creating an item with a receipt proof", async () => {
     dbMocks.createItemsFromReceiptForUser.mockResolvedValueOnce({ ids: [13], receiptDocumentId: null });
     const caller = appRouter.createCaller(createContext(7));

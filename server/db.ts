@@ -460,10 +460,14 @@ export async function updateItemForUser(userId: number, itemId: number, values: 
 export async function softDeleteItemsForUser(userId: number, itemIds: number[]) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
-  await db
-    .update(items)
-    .set({ deletedAt: new Date() })
-    .where(and(eq(items.userId, userId), inArray(items.id, itemIds), isNull(items.deletedAt)));
+  return db.transaction(async tx => {
+    const rows = await tx.select({id: items.id}).from(items)
+      .where(and(eq(items.userId, userId), inArray(items.id, itemIds), isNull(items.deletedAt))).for("update");
+    const movedIds = rows.map(row => row.id);
+    if (movedIds.length) await tx.update(items).set({deletedAt:new Date()})
+      .where(and(eq(items.userId,userId),inArray(items.id,movedIds),isNull(items.deletedAt)));
+    return movedIds;
+  });
 }
 
 export async function restoreItemsForUser(userId: number, itemIds: number[]) {

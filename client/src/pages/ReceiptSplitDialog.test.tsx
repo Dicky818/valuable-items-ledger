@@ -40,7 +40,7 @@ describe("ReceiptSplitDialog", () => {
 
     fireEvent.click(screen.getByLabelText("私密保存收據作為購買憑證"));
     fireEvent.click(screen.getByLabelText("選擇第 2 個收據品項"));
-    fireEvent.click(screen.getByRole("button", { name: "建立 2 件物品" }));
+    fireEvent.click(screen.getByRole("button", { name: "確認建立 2 件物品" }));
 
     expect(setSaveReceipt).toHaveBeenCalledWith(true);
     expect(setLines).toHaveBeenCalledTimes(1);

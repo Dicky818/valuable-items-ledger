@@ -17,7 +17,10 @@ export type OfflineItem = {
     note?: string | null;
     customFields?: Record<string, string>;
   };
-  image?: { dataUrl: string; contentType: "image/jpeg" | "image/png" | "image/webp" } | null;
+  image?: {
+    dataUrl: string;
+    contentType: "image/jpeg" | "image/png" | "image/webp";
+  } | null;
   createdAt: number;
 };
 
@@ -27,8 +30,8 @@ class LedgerOfflineDatabase extends Dexie {
   pendingItems!: Table<OfflineItem>;
   cache!: Table<CachedItems>;
 
-  constructor() {
-    super("cherish-ledger-offline");
+  constructor(ownerId: number) {
+    super(`cherish-ledger-owner-${ownerId}`);
     this.version(1).stores({
       pendingItems: "++id, clientId, createdAt",
       cache: "&key, updatedAt",
@@ -36,4 +39,15 @@ class LedgerOfflineDatabase extends Dexie {
   }
 }
 
-export const ledgerOfflineDb = new LedgerOfflineDatabase();
+// Legacy unowned records are deliberately not read, deleted or assigned on login.
+const stores = new Map<number, LedgerOfflineDatabase>();
+export function offlineStoreFor(ownerId: number) {
+  if (!Number.isSafeInteger(ownerId) || ownerId < 1)
+    throw new Error("必須先登入帳本");
+  let store = stores.get(ownerId);
+  if (!store) {
+    store = new LedgerOfflineDatabase(ownerId);
+    stores.set(ownerId, store);
+  }
+  return store;
+}
