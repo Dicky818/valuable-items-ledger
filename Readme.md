@@ -44,6 +44,21 @@ pnpm test    # Vitest 測試
 pnpm build   # 建置前端及伺服器
 ```
 
+## GitHub Pages：手動發布前端
+
+這是前端介面預覽，毋須提供任何金鑰。它不會登入正式帳本、上傳收據或寫入資料。完整服務仍使用上方的「開啟珍藏帳本」連結。
+
+1. 到 **Settings → Pages → Build and deployment**，確認 Source 是 **GitHub Actions**。
+2. 打開 [Deploy frontend to GitHub Pages](https://github.com/Dicky818/valuable-items-ledger/actions/workflows/deploy-pages.yml)，按 **Run workflow**，選 `main`。保留 **Publish after checks pass** 勾選才會發布；取消勾選只會建置及驗證。
+3. 等 `build` 和 `deploy` 都變綠，再從 `github-pages` 部署結果開啟網站。此庫預設網址是 `https://dicky818.github.io/valuable-items-ledger/`。推送提交不會自動發布。
+
+工作流程只上載 `dist/pages/`；不要改為上載儲存庫根目錄或完整後端建置輸出。可在本機用相同指令檢查：
+
+```sh
+pnpm exec vite build --mode pages --config vite.pages.config.ts --base /valuable-items-ledger/
+python3 scripts/check-pages-artifact.py dist/pages /valuable-items-ledger/
+```
+
 ## 版本與文件
 
 [版本歷程](./CHANGELOG.md)按日期整理重要改動及回退，並連到相應的 Git 提交。最近一次功能改版是 **2026-12-07**：手機首屏新增、收據逐項核對、批次刪除後復原，以及共用裝置的帳戶隔離。該版本通過 51 項測試；iPhone Safari 的相機返回與軟鍵盤遮擋仍待真機驗證。

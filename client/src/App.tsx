@@ -1,15 +1,16 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
-import { Route, Switch } from "wouter";
+import { Route, Router as WouterRouter, Switch } from "wouter";
 import { lazy, Suspense } from "react";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DashboardLayout from "./components/DashboardLayout";
 import UpdateNotice from "./components/UpdateNotice";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
+import { isPagesPreview, pagesRouterBase } from "./lib/runtimeMode";
 
-const Ledger = lazy(() => import("./pages/Ledger"));
+const Ledger = lazy(() => isPagesPreview ? import("./pages/PagesLedgerPreview") : import("./pages/Ledger"));
 
 function RecycleBin() {
   return <DashboardLayout><Suspense fallback={null}><Ledger mode="recycle" /></Suspense></DashboardLayout>;
@@ -42,8 +43,10 @@ function App() {
       >
         <TooltipProvider>
           <Toaster />
-          <Router />
-          <UpdateNotice />
+          <WouterRouter base={pagesRouterBase}>
+            <Router />
+          </WouterRouter>
+          {!isPagesPreview && <UpdateNotice />}
         </TooltipProvider>
       </ThemeProvider>
     </ErrorBoundary>

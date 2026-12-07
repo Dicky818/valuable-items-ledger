@@ -480,7 +480,6 @@ export function LedgerWorkspace({
       stillMounted.current = false;
     };
   }, []);
-  const { theme, toggleTheme } = useTheme();
   const utils = trpc.useUtils();
   const [search, setSearch] = useState("");
   const [categoryIds, setCategoryIds] = useState<number[]>([]);
@@ -1431,74 +1430,14 @@ export function LedgerWorkspace({
   const alerts =
     (dashboard?.warranty.overdue.length ?? 0) +
     (dashboard?.warranty.upcoming.length ?? 0);
-  const heading = mode === "recycle" ? "回收桶" : "我的帳本";
   return (
     <div className="mx-auto max-w-7xl space-y-5 pb-8">
-      <section className="relative overflow-hidden rounded-[1.75rem] bg-[#0c332e] px-5 py-4 text-[#f8f4e9] shadow-[0_24px_60px_-32px_rgba(12,51,46,0.65)] sm:px-7 sm:py-8">
-        <div className="absolute inset-y-0 right-0 w-2/5 bg-[radial-gradient(circle_at_80%_15%,rgba(216,197,143,0.22),transparent_50%)]" />
-        <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="mb-2 text-xs font-semibold tracking-[0.18em] text-[#d8c58f]">
-              CHERISH LEDGER
-            </p>
-            <h1 className="font-serif text-3xl tracking-tight sm:text-4xl">
-              {heading}
-            </h1>
-            <p className="mt-2 hidden max-w-xl text-sm leading-6 lg:block text-[#e8e1cd]/80">
-              妥善記下每一件值得珍視的物品；資產、記憶與資料主控權，都在您手中。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white"
-              onClick={() => toggleTheme?.()}
-              aria-label="切換深色模式"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </Button>
-            {mode === "active" && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white"
-                onClick={() => setPreferencesOpen(true)}
-                aria-label="帳本偏好設定"
-              >
-                <Settings2 className="h-4 w-4" />
-              </Button>
-            )}
-            {mode === "active" && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white"
-                onClick={() => setReceiptHistoryOpen(true)}
-                aria-label="收據辨識歷程"
-              >
-                <History className="h-4 w-4" />
-              </Button>
-            )}
-            {mode === "active" && (
-              <Button
-                onClick={openCreate}
-                className="rounded-xl bg-[#d8c58f] text-[#143f38] hover:bg-[#eadbb0]"
-              >
-                <Plus className="mr-2 h-4 w-4" />
-                新增物品{" "}
-                <kbd className="ml-2 hidden rounded bg-[#143f38]/10 px-1.5 py-0.5 text-[10px] sm:inline">
-                  N
-                </kbd>
-              </Button>
-            )}
-          </div>
-        </div>
-      </section>
+      <LedgerHeader
+        mode={mode}
+        onCreate={openCreate}
+        onPreferences={() => setPreferencesOpen(true)}
+        onReceiptHistory={() => setReceiptHistoryOpen(true)}
+      />
 
       {!isOnline && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
@@ -2223,7 +2162,54 @@ export function LedgerWorkspace({
   );
 }
 
-function TotalCard({
+export function LedgerHeader({
+  mode,
+  readOnly = false,
+  onCreate,
+  onPreferences,
+  onReceiptHistory,
+}: {
+  mode: Mode;
+  readOnly?: boolean;
+  onCreate?: () => void;
+  onPreferences?: () => void;
+  onReceiptHistory?: () => void;
+}) {
+  const { theme, toggleTheme } = useTheme();
+  return (
+    <section className="relative overflow-hidden rounded-[1.75rem] bg-[#0c332e] px-5 py-4 text-[#f8f4e9] shadow-[0_24px_60px_-32px_rgba(12,51,46,0.65)] sm:px-7 sm:py-8">
+      <div className="absolute inset-y-0 right-0 w-2/5 bg-[radial-gradient(circle_at_80%_15%,rgba(216,197,143,0.22),transparent_50%)]" />
+      <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <p className="mb-2 text-xs font-semibold tracking-[0.18em] text-[#d8c58f]">CHERISH LEDGER</p>
+          <h1 className="font-serif text-3xl tracking-tight sm:text-4xl">{mode === "recycle" ? "回收桶" : "我的帳本"}</h1>
+          <p className="mt-2 hidden max-w-xl text-sm leading-6 lg:block text-[#e8e1cd]/80">
+            妥善記下每一件值得珍視的物品；資產、記憶與資料主控權，都在您手中。
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="ghost" size="icon" className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white" onClick={() => toggleTheme?.()} aria-label="切換深色模式">
+            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </Button>
+          {mode === "active" && !readOnly && (
+            <>
+              <Button variant="ghost" size="icon" className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white" onClick={onPreferences} aria-label="帳本偏好設定"><Settings2 className="h-4 w-4" /></Button>
+              <Button variant="ghost" size="icon" className="rounded-xl text-[#f8f4e9] hover:bg-white/10 hover:text-white" onClick={onReceiptHistory} aria-label="收據辨識歷程"><History className="h-4 w-4" /></Button>
+            </>
+          )}
+          {mode === "active" && (
+            <Button disabled={readOnly} onClick={onCreate} className="rounded-xl bg-[#d8c58f] text-[#143f38] hover:bg-[#eadbb0]">
+              <Plus className="mr-2 h-4 w-4" />新增物品{" "}
+              {!readOnly && <kbd className="ml-2 hidden rounded bg-[#143f38]/10 px-1.5 py-0.5 text-[10px] sm:inline">N</kbd>}
+            </Button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function TotalCard({
   eyebrow,
   label,
   totals,
@@ -2276,10 +2262,12 @@ const chartColors = [
   "#62865a",
 ];
 
-function ConvertedTotalCard({
+export function ConvertedTotalCard({
   dashboard,
+  readOnly = false,
 }: {
   dashboard: DashboardData | undefined;
+  readOnly?: boolean;
 }) {
   const converted = dashboard?.converted;
   const rateDate = converted?.rates
@@ -2316,17 +2304,19 @@ function ConvertedTotalCard({
         </>
       ) : (
         <p className="mt-4 text-sm text-[#e8e1cd]/75">
-          正在整理您的匯率與合併估值…
+          {readOnly ? "唯讀預覽，未連接匯率與估值服務" : "正在整理您的匯率與合併估值…"}
         </p>
       )}
     </article>
   );
 }
 
-function AssetInsights({
+export function AssetInsights({
   dashboard,
+  readOnly = false,
 }: {
   dashboard: DashboardData | undefined;
+  readOnly?: boolean;
 }) {
   const categories = dashboard?.converted.categories ?? [];
   const alerts = [
@@ -2404,7 +2394,7 @@ function AssetInsights({
           </div>
         ) : (
           <div className="mt-4 rounded-xl bg-muted/60 p-4 text-sm text-muted-foreground">
-            新增第一件物品後，這裡會呈現分類資產分布。
+            {readOnly ? "唯讀預覽，未載入分類資產資料。" : "新增第一件物品後，這裡會呈現分類資產分布。"}
           </div>
         )}
       </article>
@@ -2451,7 +2441,7 @@ function AssetInsights({
         ) : (
           <div className="mt-4 rounded-xl bg-[#e8f2ef] p-4 text-sm text-[#165c51] dark:bg-emerald-950/40 dark:text-emerald-200">
             <CalendarClock className="mr-2 inline h-4 w-4" />
-            目前沒有近期到期的保固。可在新增或編輯物品時填入保固到期日。
+            {readOnly ? "唯讀預覽，未載入保固資料。" : "目前沒有近期到期的保固。可在新增或編輯物品時填入保固到期日。"}
           </div>
         )}
       </article>
@@ -2688,21 +2678,21 @@ function ReviewFieldLabel({
   );
 }
 
-function EmptyState({ mode, onCreate }: { mode: Mode; onCreate: () => void }) {
+export function EmptyState({ mode, onCreate, readOnly = false }: { mode: Mode; onCreate?: () => void; readOnly?: boolean }) {
   return (
     <div className="flex min-h-72 flex-col items-center justify-center px-5 text-center">
       <div className="rounded-2xl bg-[#e8f2ef] p-3 text-[#166458] dark:bg-emerald-950/40">
         <PackageOpen className="h-6 w-6" />
       </div>
       <h3 className="mt-4 font-semibold">
-        {mode === "recycle" ? "回收桶目前是空的" : "從第一件珍藏開始"}
+        {readOnly ? (mode === "recycle" ? "回收桶唯讀預覽" : "帳本唯讀預覽") : (mode === "recycle" ? "回收桶目前是空的" : "從第一件珍藏開始")}
       </h3>
       <p className="mt-1 max-w-sm text-sm leading-6 text-muted-foreground">
-        {mode === "recycle"
+        {readOnly ? "此靜態版本不會顯示私人資料，也不會儲存或傳送物品紀錄。" : mode === "recycle"
           ? "刪除的物品會出現在這裡，直到您選擇還原。"
           : "記下名稱、價格與購入日期，就能隨時掌握擁有的價值。"}
       </p>
-      {mode === "active" && (
+      {mode === "active" && !readOnly && (
         <Button
           onClick={onCreate}
           className="mt-4 rounded-xl bg-[#166458] hover:bg-[#104c43]"

@@ -1,5 +1,6 @@
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
+import { isPagesPreview } from "@/lib/runtimeMode";
 import { TRPCClientError } from "@trpc/client";
 import { useCallback, useEffect, useMemo } from "react";
 
@@ -9,6 +10,20 @@ type UseAuthOptions = {
 };
 
 export function useAuth(options?: UseAuthOptions) {
+  // The mode is fixed at build time. Never mount backend auth hooks on Pages.
+  return isPagesPreview ? pagesGuest : useBackendAuth(options);
+}
+
+const pagesGuest = {
+  user: null,
+  loading: false,
+  error: null,
+  isAuthenticated: false,
+  refresh: async () => undefined,
+  logout: async () => undefined,
+};
+
+function useBackendAuth(options?: UseAuthOptions) {
   // Login is started via startLogin() in the effect below, only when we actually
   // navigate — never during render. startLogin() mints a one-time nonce + writes
   // the state cookie, so calling it per render would overwrite the cookie and
