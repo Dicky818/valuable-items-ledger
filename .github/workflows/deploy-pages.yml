@@ -45,9 +45,15 @@ jobs:
         run: |
           pnpm check
           pnpm test
+          python3 -m unittest discover -s scripts/github-vault -p 'test_*.py'
+          node --test auth/github-login/*.test.mjs
       - name: Build and check the static frontend
         env:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          # Optional public values only. Never inject a token or client secret here.
+          PAGES_GITHUB_CLIENT_ID: ${{ vars.PAGES_GITHUB_CLIENT_ID }}
+          PAGES_GITHUB_BROKER_ORIGIN: ${{ vars.PAGES_GITHUB_BROKER_ORIGIN }}
+          PAGES_GITHUB_BINDING_HASH: ${{ vars.PAGES_GITHUB_BINDING_HASH }}
         run: |
           base="${PAGES_BASE_PATH%/}/"
           pnpm exec vite build --mode pages --config vite.pages.config.ts --base "$base"

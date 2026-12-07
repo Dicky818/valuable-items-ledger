@@ -46,7 +46,7 @@ pnpm build   # 建置前端及伺服器
 
 ## GitHub Pages：手動發布前端
 
-這是前端介面預覽，毋須提供任何金鑰。它不會登入正式帳本、上傳收據或寫入資料。完整服務仍使用上方的「開啟珍藏帳本」連結。
+公開首頁是無資料的介面預覽。私人帳本另存在 GitHub 私人儲存庫，**不在 Pages 網站或本公開庫中**。未設定登入、或尚未核實和匯入原有帳本時，不能從 Pages 讀到原有物品。不要把密碼、個人權杖、收據、匯出檔或資料庫連線字串加入此庫。詳見[私人 JSON 帳本的設定與遷移](./docs/github-private-json.md)。
 
 1. 到 **Settings → Pages → Build and deployment**，確認 Source 是 **GitHub Actions**。
 2. 打開 [Deploy frontend to GitHub Pages](https://github.com/Dicky818/valuable-items-ledger/actions/workflows/deploy-pages.yml)，按 **Run workflow**，選 `main`。保留 **Publish after checks pass** 勾選才會發布；取消勾選只會建置及驗證。

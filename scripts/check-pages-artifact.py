@@ -37,7 +37,7 @@ def asset(page, ref):
     return path
 
 
-for entry in ('index.html', 'recycle/index.html'):
+for entry in ('index.html', 'recycle/index.html', 'auth/index.html', 'private/index.html'):
     html = (root / entry).read_text()
     require('%VITE_' not in html and '/manus-storage/' not in html and '/__manus__/' not in html, f'unresolved host dependency: {entry}')
     parser = Resources()
@@ -56,5 +56,6 @@ for entry in ('index.html', 'recycle/index.html'):
 for f in root.rglob('*'):
     names = f.relative_to(root).parts
     require(not f.is_symlink() and not any(n in {'.git', '.github', 'server', 'node_modules', 'drizzle', '__manus__'} or n.startswith('.env') for n in names), f'unexpected artifact entry: {f}')
-    require(f.suffix.lower() not in {'.map', '.sql', '.pem', '.key', '.db', '.sqlite', '.ts', '.tsx'}, f'non-public file: {f}')
-print(f'Pages artifact OK: home, recycle, assets ({base})')
+    require(not any(n.lower() in {'attachments', 'ledger.json', 'migration-status.json', '.dev.vars', '.wrangler'} for n in names), f'private vault file in public build: {f}')
+    require(f.suffix.lower() not in {'.map', '.sql', '.pem', '.key', '.db', '.sqlite', '.ts', '.tsx', '.zip', '.csv'}, f'non-public file: {f}')
+print(f'Pages artifact OK: home, recycle, private, auth callback, public assets ({base})')

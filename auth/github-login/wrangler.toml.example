@@ -1,0 +1,21 @@
+# Copy to wrangler.toml only when independently hosting this module.
+# No deployment/configuration is performed by this repository change.
+name = "valuable-items-ledger-github-login"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+GITHUB_CLIENT_ID = "REPLACE_WITH_PUBLIC_GITHUB_APP_CLIENT_ID"
+
+# GITHUB_CLIENT_SECRET is a runtime secret binding, never a [vars] value.
+# Set it yourself using your chosen host's secret manager; no real secret here.
+# No KV, D1, R2, service binding, AWS, or Manus dependency.
+
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false

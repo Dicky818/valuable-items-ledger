@@ -112,3 +112,14 @@ temp/
 # Manus version file (auto-generated, not part of source)
 client/public/__manus__/version.json
 .project-config.json
+
+# The data repository is private and must never be nested in this source checkout.
+valuable-items-ledger-data/
+ledger.json
+migration-status.json
+attachments/
+__pycache__/
+*.pyc
+.wrangler/
+.dev.vars
+.dev.vars.*

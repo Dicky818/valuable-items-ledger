@@ -9,11 +9,25 @@ import UpdateNotice from "./components/UpdateNotice";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
 import { isPagesPreview, pagesRouterBase } from "./lib/runtimeMode";
+import { captureGithubVaultCallback } from "./lib/githubVaultOAuth";
 
-const Ledger = lazy(() => isPagesPreview ? import("./pages/PagesLedgerPreview") : import("./pages/Ledger"));
+if (isPagesPreview) captureGithubVaultCallback();
+const Ledger = lazy(() =>
+  isPagesPreview
+    ? import("./pages/PagesLedgerPreview")
+    : import("./pages/Ledger")
+);
+const GitHubVault = lazy(() => import("./pages/GitHubVault"));
+const GitHubVaultCallback = lazy(() => import("./pages/GitHubVaultCallback"));
 
 function RecycleBin() {
-  return <DashboardLayout><Suspense fallback={null}><Ledger mode="recycle" /></Suspense></DashboardLayout>;
+  return (
+    <DashboardLayout>
+      <Suspense fallback={null}>
+        <Ledger mode="recycle" />
+      </Suspense>
+    </DashboardLayout>
+  );
 }
 
 function Router() {
@@ -22,6 +36,20 @@ function Router() {
     <Switch>
       <Route path={"/"} component={Home} />
       <Route path={"/recycle"} component={RecycleBin} />
+      {isPagesPreview && (
+        <Route path={"/private"}>
+          <Suspense fallback={<p role="status">正在開啟私密入口…</p>}>
+            <GitHubVault />
+          </Suspense>
+        </Route>
+      )}
+      {isPagesPreview && (
+        <Route path={"/auth"}>
+          <Suspense fallback={<p role="status">正在檢查授權回呼…</p>}>
+            <GitHubVaultCallback />
+          </Suspense>
+        </Route>
+      )}
       <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />
@@ -37,10 +65,7 @@ function Router() {
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider
-        defaultTheme="light"
-        switchable
-      >
+      <ThemeProvider defaultTheme="light" switchable>
         <TooltipProvider>
           <Toaster />
           <WouterRouter base={pagesRouterBase}>
